@@ -2698,3 +2698,58 @@ Locked, can't be moved: Kyle Monangai
 Applied and confirmed on ESPN: 1 move(s).
 exit 0
 
+--- 2026-11-29 06:07:11 waivers.py --email --rate-shadow ---
+(rate shadow: 249 backs and receivers rated, expected points through week 12; 162 free agents logged; the top 8 by points agree on 6)
+Waiver report — Sun Nov 29, week 12
+
+Your FAAB: $55 of $100   (minimum bid $0)
+  $9 a week for the 6 weeks of waivers left, this one included; $4 a week spent so far
+Rivals with the most FAAB: $100, $95, $83
+Claims processed: Wed 3:12 AM, Thu 3:52 AM, Sat 3:11 AM
+
+Lineup holes in the next 4 weeks:
+  week 13: K short by 1 — available and playing that week: Jason Myers (SEA), Cairo Santos (CHI)
+  A kicker, defense or one-week fill-in is listed in the week you need him, not before.
+
+Next man up:
+  Will Shipley is next up behind Saquon Barkley, who left week 12 after 5 touches (usually 15). He had 11 carries and targets in week 12 (usually 1).
+  Backs flagged this way averaged 9.5 a game over their next 4 weeks in 2025-26. Just under
+  half reached 10 a game and a quarter stayed under 5. They are listed even with no lineup gain.
+
+PLAYER               POS   TEAM    OWN%    +/-   SNAP%    WK LEVEL   NOW   5WK  SEASON  BID     CALL      DROP FOR HIM
+Will Shipley         RB    PHI       3%   +0.0   36→83   4.2   1.5  +0.0  +0.0      +0  $8-18   bid $8    Emari Demercado
+    Barkley likely back soon; cheap stash in case stinger lingers
+
+This week only: fills a hole or streams one game, adds nothing after:
+Brian Thomas Jr.     WR    JAX      38%   +2.8  51→out  10.2   5.5  +1.0  +1.0      +0  $2-5    bid $3    Quentin Johnston
+    One-week flex boost; Washington out, no rest-of-season gain
+
+What it has taken to win a claim in this league (bids.py):
+  Backs and receivers after a breakout game, and next men up (23 claims): $8 won half, $18 won three
+    in four, $31 won nine in ten
+  Everyone else at quarterback, back, receiver and tight end (76 claims): $2 won half, $5 won three
+    in four, $12 won nine in ten
+  Kickers and defenses (67 claims): $1 won half, $4 won three in four, $7 won nine in ten
+  For a player who would start for you, the range runs from the bid that won three in four to the
+    one that won nine in ten; for a stash, from half to three in four.
+  Priced as in demand today: Will Shipley (next man up)
+
+------------------------------------------------------------
+
+Barkley's second stinger of the year got him pulled as a precaution on Thursday, but he was never ruled out, lobbied to return, and the Eagles stayed vague rather than calling it multi-week; his history (he finished the Week 2 stinger in the same game, and his hamstring/back issues cleared within days before Week 11) says he's the favorite to play in Week 13. That makes Shipley a cheap insurance stash, not a priority claim — bid at the low end of his already-"in demand" range ($8), dropping Emari Demercado (0.0 projection, nothing behind him). If Barkley reaggravates it, Shipley becomes a league-winner; if not, $8 is a fair price for a lottery ticket given $55 left and only $9/week needed to stay on pace.
+
+Brian Thomas Jr. gets a one-week bump with Parker Washington (shoulder) now week-to-week with an AC joint injury, and his absence should mean increased opportunities for Thomas against the Titans in Week 12. That matches the data: lineup_gain_this_week of 1.0 but zero gain rest of season, and helps_only_this_week is true — this is a bye/flex rental, not a long-term add. Bid toward the low end of his range, $3, dropping Quentin Johnston (your weakest bench WR). Don't overpay; the role bump ends once Washington returns.
+
+The Week 13 kicker hole isn't a claim yet — nothing to bid on until Tuesday's report names the available kickers.
+
+Sources:
+- Who Should I Pickup for Week 12? Jakobi Meyers, Travis Hunter, Brandon Aiyuk, Chris Rodriguez Jr., Chimere Dike, Justice Hill, Brian Thomas Jr., Josh Cameron, Jonathon Brooks
+  https://www.rotoballer.com/who-should-i-pickup-for-week-12-jakobi-meyers-travis-hunter-brandon-aiyuk-chris-rodriguez-jr-chimere-dike-justice-hill-brian-thomas-jr-josh-cameron-jonathon-brooks/2006601
+
+WK is ESPN's projection for this week. LEVEL is what he scores a game on this season's
+evidence (values.py), and it is what the weeks after this one are valued at. A dash means
+ESPN's season projection is used as it is: tight ends, kickers and defenses.
+
+Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
+exit 0
+
