@@ -2757,3 +2757,14 @@ exit 0
 :white_check_mark: Bid $1 on *Brian Thomas Jr.*, dropping *Quentin Johnston* placed. It goes through at the next waiver run unless someone outbids you; change or cancel it in ESPN until then.
 exit 0
 
+--- 2026-11-29 09:05:30 lineup.py --live ---
+Week 12 lineup
+
+Current starters project 123.1
+Best legal lineup projects 123.1  (+0.0)
+
+Already the best legal lineup. No moves.
+
+Locked, can't be moved: Kyle Monangai
+exit 0
+
