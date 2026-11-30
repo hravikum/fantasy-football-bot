@@ -9,12 +9,11 @@ Places one $0 claim, on a player nobody wants, for you to cancel in ESPN straigh
                                               and read it back as pending
     python3 claim_probe.py --check CLAIM      after you cancel it in ESPN: is it gone?
 
-Changing and cancelling (Nov 30). Nobody has published how ESPN takes a bid change, and its cancel is
-known only by what one left behind on Nov 26: a WAIVER row, CANCELED, whose relatedTransactionId named the
-claim. These try a guess at each on a claim --send placed, and read back what ESPN made of it:
+Changing and cancelling. ESPN.change_bid and ESPN.cancel_claim send what ESPN's own site sent when a
+throwaway claim was changed and cancelled in the browser on Nov 30 (Pending Moves > Update Offer Amount,
+Cancel Offer). These send the bot's own versions on a claim --send placed, and read back what ESPN made of it:
 
     python3 claim_probe.py --show CLAIM       read-only: every record ESPN has of a claim, in full
-                                              (Nov 26's hand-cancelled claim shows what a cancel stores)
     python3 claim_probe.py --change CLAIM BID change the probe's claim to BID dollars (use 1)
     python3 claim_probe.py --cancel CLAIM     cancel the probe's claim
 
@@ -34,7 +33,7 @@ from datetime import datetime
 from pathlib import Path
 
 import bids
-from espn import BENCH, ESPN, PRO_TEAMS, ESPNError, ESPNWriteRejected, claim_body, parse_roster_entry
+from espn import BENCH, ESPN, PRO_TEAMS, ESPNError, claim_body, parse_roster_entry
 
 LOG = Path(__file__).with_name("logs") / "claim_probe.log"
 PLACED = "probe placed claim "   # a log line naming a claim the probe made, which it may change or cancel
@@ -101,37 +100,25 @@ def placed_by_probe(claim_id):
     return LOG.exists() and f"{PLACED}{claim_id}\n" in LOG.read_text()
 
 
-def cancel_body(team_id, week, claim_id):
-    """A guess at ESPN's cancel, from the row a cancel in ESPN left (Nov 26): WAIVER, naming the claim."""
-    return {"isLeagueManager": False, "teamId": team_id, "type": "WAIVER", "executionType": "CANCEL",
-            "scoringPeriodId": week, "relatedTransactionId": claim_id, "items": []}
-
-
-def change_body(team_id, week, claim, bid):
-    """A guess at ESPN's bid change: the same claim at the new bid, naming the one it replaces."""
-    return dict(claim_body(team_id, week, claim["player_id"], claim["drop_id"], bid), relatedTransactionId=claim["id"])
-
-
-def _send(espn, body):
+def _send(what, write):
     """Send it and say what came back. True if ESPN took it."""
-    say(f"Sending: {json.dumps(body)}")
+    say(f"Sending: {what}")
     try:
-        say(f"ESPN answered: {json.dumps(espn.transaction(body))[:1500]}")
+        say(f"ESPN answered: {json.dumps(write())[:1500]}")
         return True
-    except ESPNWriteRejected as rejection:
-        say(f"ESPN refused it: {rejection.status} {rejection.kind}: {rejection}")
+    except ESPNError as error:
+        say(f"ESPN refused it or answered oddly: {error}")
         return False
 
 
 def change(espn, team, week, claim_id, bid):
-    """Try the guessed change, then read back the claims on that player to see what ESPN made of it."""
+    """Change the probe's claim with ESPN.change_bid, then read back the claims on that player."""
     claim = next((c for c in bids.pending(espn, team["id"]) if c["id"] == claim_id), None)
     if claim is None:
         say(f"Claim {claim_id} isn't in your pending claims, so there's nothing to change.")
         return 1
-    if not _send(espn, change_body(team["id"], week, claim, bid)):
-        say("Nothing changed. So a change from Slack would be a cancel and a new claim. Cancel this one in ESPN, "
-            f"then run:  python3 claim_probe.py --check {claim_id}")
+    if not _send(f"bid ${bid} on claim {claim_id}", lambda: espn.change_bid(team["id"], claim_id, bid)):
+        say(f"Nothing changed. Cancel it in ESPN by hand, then run:  python3 claim_probe.py --check {claim_id}")
         return 1
     now = [c for c in bids.pending(espn, team["id"]) if c["player_id"] == claim["player_id"]]
     for c in now:
@@ -151,8 +138,8 @@ def change(espn, team, week, claim_id, bid):
 
 
 def cancel(espn, team, week, claim_id):
-    """Try the guessed cancel, then read back whether the claim is still pending."""
-    if not _send(espn, cancel_body(team["id"], week, claim_id)):
+    """Cancel the probe's claim with ESPN.cancel_claim, then read back whether it is still pending."""
+    if not _send(f"cancel claim {claim_id}", lambda: espn.cancel_claim(team["id"], week, claim_id)):
         say(f"Nothing changed. Cancel it in ESPN by hand, then run:  python3 claim_probe.py --check {claim_id}")
         return 1
     still, _ = read_back(espn, week, claim_id)

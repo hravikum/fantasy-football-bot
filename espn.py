@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 
 READ_BASE = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl"
 WRITE_BASE = "https://lm-api-writes.fantasy.espn.com/apis/v3/games/ffl"
+SITE_HEADERS = {"X-Fantasy-Source": "kona", "X-Fantasy-Platform": "espn-fantasy-web"}   # what ESPN's site sends
 
 # lineupSlotId -> label, in display order (starters, then bench, then IR)
 SLOT_NAMES = {0: "QB", 2: "RB", 4: "WR", 6: "TE", 23: "FLEX", 16: "D/ST", 17: "K", 20: "BE", 21: "IR"}
@@ -260,19 +261,46 @@ class ESPN:
         return result
 
 
-    def transaction(self, body):
-        """Send one transaction as it stands, for a shape not confirmed yet (claim_probe.py tries ESPN's
-        cancel and bid change with it). Your team only. Returns ESPN's answer; raises ESPNWriteRejected
-        on anything but 200."""
+    def _yours(self, team_id):
         if self.my_team_id is None:
             raise ESPNError("Ownership not confirmed yet; call my_team() before writing.")
-        if body.get("teamId") != self.my_team_id:
-            raise ESPNError(f"Refusing to write to team {body.get('teamId')}; these cookies own team {self.my_team_id}.")
-        url = f"{WRITE_BASE}/seasons/{self.season}/segments/0/leagues/{self.league_id}/transactions/"
-        resp = self.session.post(url, json=body, timeout=30)
+        if team_id != self.my_team_id:
+            raise ESPNError(f"Refusing to write to team {team_id}; these cookies own team {self.my_team_id}.")
+
+    def _post(self, url, body):
+        """A write as ESPN's own site sends it, headers included. Raises ESPNWriteRejected on anything but 200."""
+        resp = self.session.post(url, json=body, headers=SITE_HEADERS, timeout=30)
         if resp.status_code != 200:
             raise ESPNWriteRejected(resp.status_code, *_rejection(resp))
         return resp.json()
+
+    def change_bid(self, team_id, claim_id, bid):
+        """Change a pending claim's bid in place. The claim keeps its id and its place in your order.
+
+        This is the request ESPN's own site sends for Pending Moves > Update Offer Amount, captured in the
+        browser on Nov 30, 2026 ($0 to $1 on a throwaway claim): a POST of {"bidAmount": N} to the claim.
+        """
+        self._yours(team_id)
+        url = (f"{WRITE_BASE}/seasons/{self.season}/segments/0/leagues/{self.league_id}/teams/{team_id}"
+               f"/pendingTransactions/{claim_id}")
+        result = self._post(url, {"bidAmount": bid})
+        if result.get("status") != "PENDING" or result.get("bidAmount") != bid:
+            raise ESPNError(f"ESPN answered {result.get('status')} at ${result.get('bidAmount')}, not PENDING at "
+                            f"${bid}. Check your pending claims in ESPN.")
+        return result
+
+    def cancel_claim(self, team_id, week, claim_id):
+        """Cancel a pending claim. ESPN answers with a new CANCELED transaction naming it.
+
+        The request ESPN's own site sends for Pending Moves > Cancel Offer, captured on Nov 30, 2026.
+        """
+        self._yours(team_id)
+        url = f"{WRITE_BASE}/seasons/{self.season}/segments/0/leagues/{self.league_id}/transactions/"
+        result = self._post(url, cancel_body(team_id, week, claim_id, self.swid))
+        if result.get("status") != "CANCELED":
+            raise ESPNError(f"ESPN answered {result.get('status', 'with no status')}, not CANCELED. Check your "
+                            "pending claims in ESPN.")
+        return result
 
 
 def claim_body(team_id, week, add_id, drop_id=None, bid=0):
@@ -282,6 +310,13 @@ def claim_body(team_id, week, add_id, drop_id=None, bid=0):
         items.append({"playerId": drop_id, "type": "DROP", "fromTeamId": team_id})
     return {"isLeagueManager": False, "teamId": team_id, "type": "WAIVER", "bidAmount": bid,
             "scoringPeriodId": week, "executionType": "EXECUTE", "items": items}
+
+
+def cancel_body(team_id, week, claim_id, swid):
+    """The transaction that cancels a pending claim, as ESPN's site sends it (no items; memberId is your SWID)."""
+    return {"isLeagueManager": False, "teamId": team_id, "type": "WAIVER",
+            "memberId": "{" + swid.strip().strip("{}").upper() + "}", "scoringPeriodId": week,
+            "executionType": "CANCEL", "relatedTransactionId": claim_id}
 
 
 def _rejection(resp):

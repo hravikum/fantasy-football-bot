@@ -157,7 +157,7 @@ def test_the_check_says_plainly_whether_the_claim_is_still_pending():
 
 
 class ProbeWire(FakeLeague):
-    """ESPN as --change and --cancel see it: your pending claims, and what each guess does to them."""
+    """ESPN as --change and --cancel see it: your pending claims, and what each write does to them."""
 
     def __init__(self, on_change="in place", refuse=False):
         super().__init__()
@@ -167,24 +167,24 @@ class ProbeWire(FakeLeague):
 
     def league(self, *views, week=None, headers=None):
         if "mPendingTransactions" in views:
-            return {"transactions": self.pending}
+            return {"pendingTransactions": self.pending}
         return FakeLeague.league(self, *views, week=week, headers=headers)
 
-    def transaction(self, body):
-        self.sent.append(body)
+    def change_bid(self, team_id, claim_id, bid):
+        self.sent.append(("change", team_id, claim_id, bid))
         if self.refuse:
             raise ESPNWriteRejected(409, "TRAN_INVALID", "no")
-        if body.get("executionType") == "CANCEL":
-            self.pending = [t for t in self.pending if t["id"] != body["relatedTransactionId"]]
-            return {"id": "zzz", "status": "CANCELED"}
-        new = dict(self.pending[0], bidAmount=body["bidAmount"])
-        if self.on_change == "in place":
-            self.pending = [new]
-        elif self.on_change == "replaced":
-            self.pending = [dict(new, id="def")]
-        else:
-            self.pending = self.pending + [dict(new, id="def")]
-        return {"id": new["id"], "status": "PENDING"}
+        new = dict(self.pending[0], bidAmount=bid)
+        self.pending = {"in place": [new], "replaced": [dict(new, id="def")],
+                        "second": self.pending + [dict(new, id="def")]}[self.on_change]
+        return {"status": "PENDING", "bidAmount": bid}
+
+    def cancel_claim(self, team_id, week, claim_id):
+        self.sent.append(("cancel", team_id, week, claim_id))
+        if self.refuse:
+            raise ESPNWriteRejected(409, "TRAN_INVALID", "no")
+        self.pending = [t for t in self.pending if t["id"] != claim_id]
+        return {"id": "zzz", "status": "CANCELED"}
 
 
 def probe_with_log(argv, league, placed=("abc",)):
@@ -212,31 +212,28 @@ def test_the_probe_never_changes_or_cancels_a_claim_it_did_not_place():
         assert code == 1 and "wasn't placed by this probe" in printed and league.sent == [], argv
 
 
-def test_the_probe_tries_a_change_and_says_what_espn_made_of_it():
+def test_the_probe_changes_a_bid_and_says_what_espn_made_of_it():
     for on_change, said in (("in place", "ESPN changed the bid in place."),
                             ("replaced", "ESPN replaced the claim with a new one, id def."),
                             ("second", "ESPN made a second claim instead of changing the first.")):
         league = ProbeWire(on_change)
         code, printed, logged = probe_with_log(["--change", "abc", "1"], league)
-        assert code == 0 and said in printed, on_change
-        assert league.sent == [claim_probe.change_body(13, 12, {"id": "abc", "player_id": 111, "drop_id": 222}, 1)]
-        assert league.sent[0]["relatedTransactionId"] == "abc" and league.sent[0]["bidAmount"] == 1
+        assert code == 0 and said in printed and league.sent == [("change", 13, "abc", 1)], on_change
         if on_change != "in place":
             assert f"{claim_probe.PLACED}def\n" in logged, "a claim ESPN made from the probe's is the probe's too"
 
 
-def test_the_probe_tries_a_cancel_and_reads_it_back():
+def test_the_probe_cancels_and_reads_it_back():
     league = ProbeWire()
     code, printed, _ = probe_with_log(["--cancel", "abc"], league)
     assert code == 0 and "Cancelled: it is no longer in your pending claims." in printed
-    assert league.sent == [{"isLeagueManager": False, "teamId": 13, "type": "WAIVER", "executionType": "CANCEL",
-                            "scoringPeriodId": 12, "relatedTransactionId": "abc", "items": []}]
+    assert league.sent == [("cancel", 13, 12, "abc")]
 
 
-def test_a_refused_guess_changes_nothing_and_says_to_cancel_by_hand():
+def test_a_refused_write_changes_nothing_and_says_to_cancel_by_hand():
     for argv in (["--change", "abc", "1"], ["--cancel", "abc"]):
         code, printed, _ = probe_with_log(argv, ProbeWire(refuse=True))
-        assert code == 1 and "ESPN refused it: 409 TRAN_INVALID" in printed and "Nothing changed." in printed, argv
+        assert code == 1 and "TRAN_INVALID" in printed and "Nothing changed." in printed, argv
 
 
 def test_the_probe_shows_every_record_of_a_claim_in_full():
@@ -244,15 +241,57 @@ def test_the_probe_shows_every_record_of_a_claim_in_full():
     assert code == 0 and '"subOrder": 1' in printed and "record(s) of abc this week" in printed
 
 
-def test_a_raw_transaction_is_refused_for_any_team_but_yours():
-    espn = espn_with(Reply(200, {"status": "CANCELED"}))
-    for body in ({"teamId": 4}, {}):
+class Posts(Session):
+    def post(self, url, json=None, headers=None, timeout=None):
+        self.sent.append((url, json, headers))
+        return self.reply
+
+
+def espn_posting(reply, owner=13):
+    espn = ESPN(league_id=4242, espn_s2="s2", swid="{59224df3-3d81-436f-9fb4-ff816cb8c0bf}", season=2026)
+    espn.session, espn.my_team_id = Posts(reply), owner
+    return espn
+
+
+def test_a_bid_change_is_sent_to_the_claim_itself_as_espns_site_sends_it():
+    """Captured in the browser on Nov 30: Pending Moves > Update Offer Amount, $0 to $1."""
+    espn = espn_posting(Reply(200, {"status": "PENDING", "bidAmount": 1}))
+    espn.change_bid(13, "45f42782", 1)
+    (url, body, headers), = espn.session.sent
+    assert url == ("https://lm-api-writes.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/4242"
+                   "/teams/13/pendingTransactions/45f42782")
+    assert body == {"bidAmount": 1}
+    assert headers == {"X-Fantasy-Source": "kona", "X-Fantasy-Platform": "espn-fantasy-web"}
+
+
+def test_a_cancel_is_a_waiver_transaction_naming_the_claim_as_espns_site_sends_it():
+    """Captured in the browser on Nov 30: Pending Moves > Cancel Offer."""
+    espn = espn_posting(Reply(200, {"id": "ad254c48", "status": "CANCELED"}))
+    assert espn.cancel_claim(13, 12, "45f42782")["id"] == "ad254c48"
+    (url, body, _), = espn.session.sent
+    assert url == "https://lm-api-writes.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/segments/0/leagues/4242/transactions/"
+    assert body == {"isLeagueManager": False, "teamId": 13, "type": "WAIVER",
+                    "memberId": "{59224DF3-3D81-436F-9FB4-FF816CB8C0BF}", "scoringPeriodId": 12,
+                    "executionType": "CANCEL", "relatedTransactionId": "45f42782"}
+
+
+def test_a_change_or_cancel_is_refused_for_any_team_but_yours_and_checked_when_it_comes_back():
+    for owner, team in ((13, 4), (None, 13)):
+        for write in (lambda e: e.change_bid(team, "x", 1), lambda e: e.cancel_claim(team, 12, "x")):
+            espn = espn_posting(Reply(200, {"status": "PENDING"}), owner=owner)
+            try:
+                write(espn)
+                raise AssertionError("should have refused")
+            except ESPNError:
+                assert espn.session.sent == [], "refused before anything was sent"
+    for reply, write in ((Reply(200, {"status": "PENDING", "bidAmount": 0}), lambda e: e.change_bid(13, "x", 1)),
+                         (Reply(200, {"status": "PENDING"}), lambda e: e.cancel_claim(13, 12, "x")),
+                         (Reply(409, {"details": [{"type": "TRAN_X"}]}), lambda e: e.cancel_claim(13, 12, "x"))):
         try:
-            espn.transaction(body)
-            raise AssertionError("should have refused")
-        except ESPNError:
-            assert espn.session.sent == []
-    assert espn.transaction({"teamId": 13})["status"] == "CANCELED"
+            write(espn_posting(reply))
+            raise AssertionError("should have raised")
+        except ESPNError as error:
+            assert "Check your pending claims" in str(error) or isinstance(error, ESPNWriteRejected)
 
 
 class Wire:

@@ -1193,8 +1193,8 @@ def pending_claim(person, bid, drop=None, order=1):
 
 
 def test_a_player_you_have_claimed_is_not_listed_again_and_his_drop_is_spoken_for():
-    """Nov 28-30: a $1 claim on Will Shipley, dropping Emari Demercado, sat in ESPN while three mornings'
-    reports listed him for a bid ($8, $8, $12)."""
+    """Before Nov 30 the report never read pending claims, so it would list a player you had already
+    claimed and offer his claim's drop again."""
     roster = roster_at_capacity()
     claimed, other = free_agent("WR", 14.0, season=238.0), free_agent("WR", 13.5, season=230.0)
     claims = [pending_claim(claimed, 1, drop=roster["bench_rb"])]

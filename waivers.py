@@ -447,8 +447,8 @@ def planning_roster(roster, claims, claimed):
     claimed: {player id: the claimed player, from the pool}; each is marked with his claim. A claim that
     loses shows up in the next morning's report, which plans from the roster as it is then. Planning as if
     they lose would offer the same drop for another claim (ESPN fails the second once he's gone), fill one
-    hole twice, and price bids with FAAB already promised. It is also how Will Shipley was listed for a
-    bid three mornings running while a claim on him sat in ESPN (Nov 28-30).
+    hole twice, price bids with FAAB already promised, and list for a bid a player you already have a
+    claim on.
     """
     joining = []
     for claim in claims:
