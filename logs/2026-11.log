@@ -2999,3 +2999,46 @@ Already the best legal lineup. No moves.
 Locked, can't be moved: Justin Jefferson, Omarion Hampton, Kyle Monangai, Carnell Tate, David Montgomery, DeMario Douglas, Quentin Johnston, Keaton Mitchell, Emari Demercado, Jason Sanders, J.J. McCarthy, Chargers D/ST
 exit 0
 
+--- 2026-11-30 06:07:24 waivers.py --email --rate-shadow ---
+(rate shadow: 248 backs and receivers rated, expected points through week 12; 160 free agents logged; the top 8 by points agree on 6)
+Waiver report — Mon Nov 30, week 12
+
+Your FAAB: $55 of $100   (minimum bid $0)
+  $9 a week for the 6 weeks of waivers left, this one included; $4 a week spent so far
+Rivals with the most FAAB: $100, $95, $83
+Claims processed: Wed 3:12 AM, Thu 3:52 AM, Sat 3:11 AM
+
+Lineup holes in the next 4 weeks:
+  week 13: K short by 1 — available and playing that week: Jason Myers (SEA), Cairo Santos (CHI)
+  A kicker, defense or one-week fill-in is listed in the week you need him, not before.
+
+Next man up:
+  Will Shipley is next up behind Saquon Barkley, who left week 12 after 5 touches (usually 15). He had 11 carries and targets in week 12 (usually 1).
+  Backs flagged this way averaged 9.5 a game over their next 4 weeks in 2025-26. Just under
+  half reached 10 a game and a quarter stayed under 5. They are listed even with no lineup gain.
+
+PLAYER               POS   TEAM    OWN%    +/-   SNAP%    WK LEVEL   NOW   5WK  SEASON  BID     CALL      DROP FOR HIM
+Will Shipley         RB    PHI       3%   +0.0   36→83   4.2   1.5  +0.0  +0.0      +0  $8-18   bid $12   Emari Demercado
+    Barkley's stinger recurs; Shipley is the only backup back
+
+What it has taken to win a claim in this league (bids.py):
+  Backs and receivers after a breakout game, and next men up (23 claims): $8 won half, $18 won three
+    in four, $31 won nine in ten
+  Everyone else at quarterback, back, receiver and tight end (76 claims): $2 won half, $5 won three
+    in four, $12 won nine in ten
+  Kickers and defenses (67 claims): $1 won half, $4 won three in four, $7 won nine in ten
+  For a player who would start for you, the range runs from the bid that won three in four to the
+    one that won nine in ten; for a stash, from half to three in four.
+  Priced as in demand today: Will Shipley (next man up)
+
+------------------------------------------------------------
+
+Barkley's Week-12 stinger is his second this year, and he left again after returning once already — Philadelphia's noncommittal "questionable to return" language, with Jaydon Blue the only other healthy back at 0.3 touches a game, means Shipley is the clear next man up. But no outlet is reporting a multi-week absence; it's day-to-day, not a confirmed multi-week injury. That argues against paying to the top of the in-demand range ($18) for a pure speculative stash with no lineup hole this week to fill. I'd bid $12 — above the $8 "wins half" floor given 14-team scarcity and the thin backfield behind Barkley, but short of the $18 "wins 3-in-4" mark since the absence isn't locked in and Shipley would only start for you if Barkley actually sits. Drop Emari Demercado, already your lowest-value bench piece (0 projection, 0.9 level/game) and the cheapest drop per the data — no reason to touch Johnston or Young instead, since Demercado contributes nothing even as handcuff depth. Skip nothing else; no other free agent or waiver claim is supported by the data today. The Week-13 kicker hole (Myers/Santos) isn't a claim yet — per the rules, it waits for Tuesday's report before that waiver run.
+
+WK is ESPN's projection for this week. LEVEL is what he scores a game on this season's
+evidence (values.py), and it is what the weeks after this one are valued at. A dash means
+ESPN's season projection is used as it is: tight ends, kickers and defenses.
+
+Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
+exit 0
+
