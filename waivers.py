@@ -33,7 +33,7 @@ import roles
 import slack
 import snaps
 import values
-from espn import BENCH, ESPN, IR, PRO_TEAMS, SLOT_NAMES, SLOT_ORDER, ESPNError, parse_roster_entry
+from espn import BENCH, ESPN, IR, PRO_TEAMS, SLOT_NAMES, SLOT_ORDER, ESPNError, droppable, parse_roster_entry
 from lineup import CANT_PLAY, expected_points, plan, starters_total
 from values import GAMES_PER_SEASON, season_pace
 
@@ -547,12 +547,23 @@ def claim_lines(judged, context):
     return first, second + "."
 
 
-def claims_note(context):
+def claims_note(context, buttons=False):
     """What the pending claims tie up, and that the rest of the report counts them as won."""
     left, committed = context["budget_left"], context.get("committed", 0)
     return (f"${committed} of your ${left} FAAB is in these bids, so ${max(left - committed, 0)} is free to bid. "
             "The rest of this report assumes each one goes through; a loss shows up the next morning. "
-            "Change or cancel a claim in ESPN.")
+            + ("Change bid or Cancel claim does it in ESPN, or do it there yourself." if buttons
+               else "Change or cancel a claim in ESPN."))
+
+
+def claim_button(judged, context):
+    """What a pending claim's Change bid and Cancel claim buttons carry (slack.claim_actions)."""
+    said = _claim_said(judged)
+    return {"a": judged["claim"]["id"], "n": judged["name"],
+            "t": f"{judged['position']} · {PRO_TEAMS.get(judged['pro_team'], '?')}", "b": judged["claim"]["bid"],
+            "d": judged["drop"]["name"] if judged.get("drop") else None,
+            "r": list(judged["bid"]) if worth_a_claim(judged) and judged["injury_status"] not in CANT_PLAY else None,
+            "k": said["call"], "c": said.get("bid"), "y": (said.get("why") or "")[:120], "f": context["budget_left"]}
 
 
 def faab_line(context):
@@ -1220,14 +1231,15 @@ def slack_layout(context, subject, report):
         if record_line(context):
             blocks.append(slack.context(esc(record_line(context))))
     if context.get("claims"):
-        lines = []
+        blocks.append(slack.section("*Your pending claims*"))
         for judged in context["claims"]:
             first, second = claim_lines(judged, context)
             call = _claim_call(judged)
             name = judged["name"]
-            lines.append(f"• *{esc(name)}*{esc(first[len(name):])}\n   *{esc(call)}*{esc(second[len(call):])}")
-        blocks.append(slack.section("*Your pending claims*\n" + "\n".join(lines)))
-        blocks.append(slack.context(esc(claims_note(context))))
+            blocks.append(slack.section(f"*{esc(name)}*{esc(first[len(name):])}\n*{esc(call)}*{esc(second[len(call):])}"))
+            if buttons:
+                blocks.append(slack.claim_actions(claim_button(judged, context)))
+        blocks.append(slack.context(esc(claims_note(context, buttons))))
     elif context.get("claims_unread"):
         blocks.append(slack.section(f":warning: {esc(CLAIMS_UNREAD)}"))
 
@@ -1296,14 +1308,19 @@ BID_VALUE = 2000   # characters a Slack button can carry
 def bid_button(candidate, context):
     """What the Bid button carries to the Worker, which opens the bid form from it and keeps nothing
     itself: the player, his range, the write-up's call and why, the drop to suggest and the roster to
-    choose from (anyone whose game hasn't started, bench and IR first; not a pending claim's drop,
-    already promised, nor its add, not yours yet), FAAB left and the week. None for a player who has
-    cleared waivers: adding him happens at once, and that button comes later."""
+    choose from (bench and IR first, then starters whose games haven't started; not a pending claim's
+    drop, already promised, nor its add, not yours yet), FAAB left and the week. None for a player who
+    has cleared waivers: adding him happens at once, and that button comes later.
+
+    A bench or IR player whose game has started can still be the drop: ESPN took a claim dropping Emari
+    Demercado on Monday Nov 30 after his game, to run on Wednesday. Leaving locked players out meant a
+    Monday bid could only drop the two players still to play.
+    """
     if candidate.get("free_now"):
         return None
     said = candidate.get("call") or {}
     drop_name = _drop(candidate)
-    roster = sorted((p for p in context["roster"] if not p.get("locked") and not p.get("claim")),   # not yours yet
+    roster = sorted((p for p in context["roster"] if droppable(p) and not p.get("claim")),   # not yours yet
                     key=lambda p: (p["slot"] not in (BENCH, IR), p["name"]))
     value = {"p": candidate["id"], "n": candidate["name"],
              "t": f"{candidate['position']} · {PRO_TEAMS.get(candidate['pro_team'], '?')}",

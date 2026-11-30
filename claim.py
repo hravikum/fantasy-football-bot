@@ -1,12 +1,16 @@
-"""Places the waiver claim you submit from a Bid button in Slack, and says how it went in the report's thread.
+"""Places the waiver claim you submit from a Bid button in Slack, or changes or cancels one from its Change
+bid and Cancel claim buttons, and says how it went in the report's thread.
 
 The Cloudflare Worker (slack-worker/worker.js) starts this on GitHub with what you submitted, as JSON in
-CLAIM_ARGS: {"player", "name", "bid", "drop", "drop_name", "ts"}, ts being the report's message. Hours
-may have passed since the report, so it checks again on ESPN first: he is still on waivers (one who has
-cleared would be added at once, and the Add button comes later), you have no claim on him already, the
-drop is still yours with his game still to come, and the bid is within the FAAB you have left. Once it
-is placed, the reply also says how much of your FAAB all your pending claims promise, and warns when they
-add up to more than you have or two of them drop the same player (ESPN would fail all but the first).
+CLAIM_ARGS: {"player", "name", "bid", "drop", "drop_name", "ts"} for a bid, ts being the report's message;
+{"action": "change" or "cancel", "claim", "name", "bid", "drop_name", "ts"} for a claim already placed.
+Hours may have passed since the report, so it checks again on ESPN first. For a bid: he is still on
+waivers (one who has cleared would be added at once, and the Add button comes later), you have no claim
+on him already, the drop is still yours (on the bench or IR, or a starter whose game is still to come:
+espn.droppable), and the bid is within the FAAB you have left. For a change or cancel: the claim is still
+pending. Then it reads your pending claims back to settle what happened. The reply says how much of your
+FAAB all your pending claims promise, and warns when they add up to more than you have or two of them drop
+the same player (ESPN would fail all but the first). With SLACK_BUTTONS on, it carries the claim's buttons.
 
     python3 claim.py           checks and says what it would send, sends nothing
     python3 claim.py --live    places the claim (hosted_run.sh adds --live when BOT_LIVE is true)
@@ -21,7 +25,7 @@ import requests
 
 import bids
 import slack
-from espn import ESPN, ESPNError, ESPNWriteRejected, parse_roster_entry
+from espn import ESPN, ESPNError, ESPNWriteRejected, droppable, parse_roster_entry
 
 
 def _available(espn, week, player_ids):
@@ -54,30 +58,34 @@ def problem_with(espn, league, team, week, player, bid, drop):
         return "he's no longer available."
     if status != "WAIVERS":
         return "he has cleared waivers, so a claim would add him at once. Add him in ESPN (the Add button comes later)."
-    already = pending_bid(espn, team["id"], player)
-    if already:
-        return f"you already have a ${already['bid']} claim on him. Change or cancel it in ESPN."
     if drop is not None:
         roster = {p["id"]: p for p in (parse_roster_entry(e, week, espn.season) for e in espn.roster_entries(team["id"], week))}
         if drop not in roster:
             return "the player to drop is no longer on your roster."
-        if roster[drop]["locked"]:
-            return f"{roster[drop]['name']}'s game has started, so he can't be dropped until next week."
+        if not droppable(roster[drop]):
+            return (f"{roster[drop]['name']} is in your starting lineup and his game has started, so the bot won't "
+                    "drop him this week. Pick someone on your bench.")
     left = faab_left(league, team)
     if not 0 <= bid <= left:
         return f"${bid} is more than the ${left} of FAAB you have left."
     return None
 
 
-def pending_note(espn, league, team, week, claims, names=None):
-    """Where your pending claims stand once this one is in: what they promise of your FAAB, and two that
-    would clash. claims: bids.pending's list. names: {player id: name} already known."""
-    names = dict(names or {})
-    unknown = sorted({pid for c in claims for pid in (c["player_id"], c["drop_id"]) if pid and pid not in names})
+def _names(espn, team, week, ids, known=None):
+    """{player id: name} for free agents and your own players, starting from those already known."""
+    names = dict(known or {})
+    unknown = sorted({pid for pid in ids if pid and pid not in names})
     if unknown:
         names.update({pid: name for pid, (_, name) in _available(espn, week, unknown).items() if name})
         names.update({p["id"]: p["name"] for p in (parse_roster_entry(e, week, espn.season)
                                                   for e in espn.roster_entries(team["id"], week)) if p["id"] in unknown})
+    return names
+
+
+def pending_note(espn, league, team, week, claims, names=None):
+    """Where your pending claims stand now: what they promise of your FAAB, and two that would clash.
+    claims: bids.pending's list. names: {player id: name} already known."""
+    names = _names(espn, team, week, [pid for c in claims for pid in (c["player_id"], c["drop_id"])], names)
     name = lambda pid: slack.escape(names.get(pid) or f"player {pid}")
     left, committed = faab_left(league, team), sum(c["bid"] for c in claims)
     lines = []
@@ -98,13 +106,26 @@ def pending_note(espn, league, team, week, claims, names=None):
     return "\n".join(lines)
 
 
-def report(text, ts):
-    """Print it, and post it in the report's thread unless this is a shadow run. True if it reached you."""
+def buttons_on():
+    return os.getenv("SLACK_BUTTONS") == "true"   # on once the Worker behind them is deployed
+
+
+def claim_buttons(claim, name, drop_name, left):
+    """The Change bid and Cancel claim buttons for one pending claim, or none while buttons are off."""
+    if not buttons_on():
+        return []
+    return [slack.claim_actions({"a": claim["id"], "n": name, "b": claim["bid"], "d": drop_name, "f": left})]
+
+
+def report(text, ts, extra=()):
+    """Print it, and post it in the report's thread unless this is a shadow run. True if it reached you.
+    extra: blocks under the text (a claim's buttons), dropped if Slack won't take them."""
     print(text)
     if os.getenv("MAIL_TO_LOG") or not slack.configured():
         return True
     try:
-        slack.post_first(text, [[slack.section(text)]], thread_ts=ts or None)
+        layouts = [[slack.section(text), *extra], [slack.section(text)]] if extra else [[slack.section(text)]]
+        slack.post_first(text, layouts, thread_ts=ts or None)
         return True
     except Exception as problem:  # broad on purpose: the claim, if placed, is already in ESPN
         print(f"(Slack post failed: {type(problem).__name__}: {problem})")
@@ -112,7 +133,64 @@ def report(text, ts):
         return False
 
 
+def amend(live, args):
+    """Change the bid on a pending claim, or cancel it, then read your pending claims back to settle it."""
+    action, claim_id, ts = args["action"], args["claim"], args.get("ts")
+    name = slack.escape(args.get("name") or "him")
+    espn = ESPN.from_env()
+    league = espn.league("mSettings", "mTeam")
+    week = league["scoringPeriodId"]
+    team = espn.my_team(league["teams"])
+    mine = next((c for c in bids.pending(espn, team["id"]) if c["id"] == claim_id), None)
+    if mine is None:
+        return 0 if report(f":warning: Your claim on *{name}* isn't pending any more: it has run or been "
+                           "cancelled. Nothing changed.", ts) else 1
+    left, drop_name = faab_left(league, team), args.get("drop_name")
+    if action == "change":
+        bid = int(args["bid"])
+        if not 0 <= bid <= left:
+            return 0 if report(f":warning: Bid on *{name}* not changed: ${bid} is more than the ${left} of FAAB "
+                               "you have left.", ts) else 1
+        if bid == mine["bid"]:
+            return 0 if report(f"Your claim on *{name}* is already ${bid}. Nothing changed.", ts) else 1
+    if not live:
+        print(f"(shadow run: would have {'changed' if action == 'change' else 'cancelled'} the claim on {name})")
+        return 0
+    try:
+        if action == "change":
+            espn.change_bid(team["id"], claim_id, bid)
+        else:
+            espn.cancel_claim(team["id"], week, claim_id)
+    except ESPNWriteRejected as rejection:
+        return 0 if report(f":warning: ESPN refused to {action} your claim on *{name}*: {rejection}", ts) else 1
+    except (ESPNError, requests.exceptions.RequestException) as error:
+        print(f"(unclear answer while writing: {type(error).__name__}: {error}; reading your pending claims)")
+    claims = bids.pending(espn, team["id"])
+    now = next((c for c in claims if c["id"] == claim_id), None)
+    extra = []
+    if action == "change" and now and now["bid"] == bid:
+        text = (f":white_check_mark: Your claim on *{name}* is now ${bid} (was ${mine['bid']}). It keeps its "
+                "place in your claims.")
+        extra = claim_buttons(now, args.get("name") or "him", drop_name, left)
+    elif action == "change":
+        text = f":warning: Your claim on *{name}* doesn't read ${bid} in ESPN. Check your pending claims there."
+    elif now is None:
+        text = f":white_check_mark: Cancelled your ${mine['bid']} claim on *{name}*" + (
+            f", dropping *{slack.escape(drop_name)}*" if drop_name else "") + "."
+    else:
+        text = f":warning: Your claim on *{name}* is still pending. Cancel it in ESPN."
+    if text.startswith(":white_check_mark:"):
+        try:
+            text += "\n" + (pending_note(espn, league, team, week, claims, {mine["player_id"]: args.get("name")})
+                            if claims else "You have no claims pending now.")
+        except Exception as problem:  # broad on purpose: the change is made; the note is an extra
+            print(f"(pending-claims note unavailable: {type(problem).__name__}: {problem})")
+    return 0 if report(text, ts, extra) else 1
+
+
 def main(live, args):
+    if args.get("action") in ("change", "cancel"):
+        return amend(live, args)
     player, bid = int(args["player"]), int(args["bid"])
     drop = int(args["drop"]) if args.get("drop") not in (None, "", "none") else None
     esc = slack.escape
@@ -124,6 +202,14 @@ def main(live, args):
     week = league["scoringPeriodId"]
     team = espn.my_team(league["teams"])
 
+    already = pending_bid(espn, team["id"], player)
+    if already:
+        where = "with the buttons below or in ESPN" if buttons_on() else "in ESPN"
+        names = _names(espn, team, week, [already["drop_id"]])
+        return 0 if report(f":warning: Bid {what} not placed: you already have a ${already['bid']} claim on him. "
+                           f"Change or cancel it {where}.", ts,
+                           claim_buttons(already, args.get("name") or str(player), names.get(already["drop_id"]),
+                                         faab_left(league, team))) else 1
     problem = problem_with(espn, league, team, week, player, bid, drop)
     if problem:
         return 0 if report(f":warning: Bid {what} not placed: {problem}", ts) else 1
@@ -137,9 +223,12 @@ def main(live, args):
     except requests.exceptions.RequestException as error:
         print(f"(connection problem while writing: {type(error).__name__}; reading your pending claims)")
     claims = bids.pending(espn, team["id"])
-    if any(c["player_id"] == player for c in claims):
+    placed = next((c for c in claims if c["player_id"] == player), None)
+    extra = []
+    if placed:
         text = (f":white_check_mark: Bid {what} placed. It goes through at the next waiver run unless someone "
-                "outbids you; change or cancel it in ESPN until then.")
+                f"outbids you; change or cancel it {'below or in ESPN' if buttons_on() else 'in ESPN'} until then.")
+        extra = claim_buttons(placed, args.get("name") or str(player), args.get("drop_name"), faab_left(league, team))
         try:
             known = {player: args.get("name"), drop: args.get("drop_name")}
             text += "\n" + pending_note(espn, league, team, week, claims, {k: v for k, v in known.items() if k and v})
@@ -147,7 +236,7 @@ def main(live, args):
             print(f"(pending-claims note unavailable: {type(problem).__name__}: {problem})")
     else:
         text = f":warning: Bid {what}: it isn't in your pending claims. Check ESPN before trying again."
-    return 0 if report(text, ts) else 1
+    return 0 if report(text, ts, extra) else 1
 
 
 def _args():
@@ -162,5 +251,7 @@ if __name__ == "__main__":
     try:
         sys.exit(main("--live" in sys.argv, submitted))
     except (ESPNError, KeyError, ValueError) as error:   # unexpected: said in Slack, and the run fails too
-        report(f":rotating_light: Bid not placed: {slack.escape(f'{type(error).__name__}: {error}')}", submitted.get("ts"))
+        failed = {"change": "Bid not changed", "cancel": "Claim not cancelled"}.get(submitted.get("action"),
+                                                                                 "Bid not placed")
+        report(f":rotating_light: {failed}: {slack.escape(f'{type(error).__name__}: {error}')}", submitted.get("ts"))
         sys.exit(1)

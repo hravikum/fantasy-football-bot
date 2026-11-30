@@ -298,9 +298,10 @@ class Wire:
     """ESPN as claim.py sees it: one player and his status, your roster, your pending claims, the claim."""
     season = 2026
 
-    def __init__(self, status="WAIVERS", pending=(), locked=False, spent=45, answer=None):
+    def __init__(self, status="WAIVERS", pending=(), locked=False, spent=45, answer=None, slot=BENCH):
         self.status, self.pending, self.locked, self.spent, self.answer = status, list(pending), locked, spent, answer
-        self.claimed, self.my_team_id = [], None
+        self.slot = slot
+        self.claimed, self.changed, self.cancelled, self.my_team_id = [], [], [], None
 
     names = {}   # other free agents ESPN knows, by id
 
@@ -319,7 +320,7 @@ class Wire:
         return teams[0]
 
     def roster_entries(self, team_id, week):
-        return [{"lineupSlotId": BENCH, "playerPoolEntry": {"lineupLocked": self.locked, "player": {
+        return [{"lineupSlotId": self.slot, "playerPoolEntry": {"lineupLocked": self.locked, "player": {
             "id": 222, "fullName": "Bench Guy", "eligibleSlots": [2], "proTeamId": 3}}}]
 
     def claim(self, team_id, week, add_id, drop_id=None, bid=0):
@@ -331,6 +332,22 @@ class Wire:
         self.pending.append(_pending_claim(bid))
         return {"id": "abc", "status": "PENDING"}
 
+    def change_bid(self, team_id, claim_id, bid):
+        self.changed.append((team_id, claim_id, bid))
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        self.pending = [dict(t, bidAmount=bid) if t["id"] == claim_id else t for t in self.pending]
+        return {"status": "PENDING", "bidAmount": bid}
+
+    def cancel_claim(self, team_id, week, claim_id):
+        self.cancelled.append((team_id, week, claim_id))
+        if isinstance(self.answer, Exception) and not isinstance(self.answer, requests.exceptions.RequestException):
+            raise self.answer
+        self.pending = [t for t in self.pending if t["id"] != claim_id]
+        if self.answer:
+            raise self.answer   # it landed, though the answer never came
+        return {"status": "CANCELED"}
+
 
 def _pending_claim(bid, player=111):
     return {"id": "abc", "teamId": 13, "type": "WAIVER", "status": "PENDING", "bidAmount": bid,
@@ -338,6 +355,7 @@ def _pending_claim(bid, player=111):
 
 
 BID = {"player": 111, "name": "Nobody Wanted", "bid": 3, "drop": 222, "drop_name": "Bench Guy", "ts": "1.2"}
+LAYOUTS = []   # every layout list posted, latest last
 
 
 def bid(wire, live=True, args=BID, slack_works=True):
@@ -347,6 +365,7 @@ def bid(wire, live=True, args=BID, slack_works=True):
         if not slack_works:
             raise RuntimeError("slack is down")
         posted.append((text, thread_ts))
+        LAYOUTS.append(layouts)
     saved = claim.ESPN.from_env, claim.slack.post_first, claim.slack.configured
     claim.ESPN.from_env, claim.slack.post_first, claim.slack.configured = (lambda: wire), post_first, (lambda: True)
     try:
@@ -369,7 +388,8 @@ def test_a_bid_from_slack_is_placed_and_said_so_in_the_reports_thread():
 def test_a_bid_is_checked_again_before_it_is_sent():
     cases = [(Wire(status="FREEAGENT"), "he has cleared waivers"), (Wire(status=None), "no longer available"),
              (Wire(pending=[_pending_claim(5)]), "you already have a $5 claim on him"),
-             (Wire(locked=True), "Bench Guy's game has started"), (Wire(spent=98), "$3 is more than the $2 of FAAB")]
+             (Wire(locked=True, slot=2), "Bench Guy is in your starting lineup and his game has started"),
+             (Wire(spent=98), "$3 is more than the $2 of FAAB")]
     for wire, why in cases:
         code, posted, _ = bid(wire)
         assert code == 0 and wire.claimed == [] and why in posted[0][0] and posted[0][0].startswith(":warning:"), why
@@ -399,6 +419,99 @@ def test_the_bid_is_said_placed_even_when_the_note_cannot_be_written():
     wire.roster_entries = lambda team_id, week: (_ for _ in ()).throw(ESPNError("down"))
     code, posted, printed = bid(wire, args=dict(BID, drop="none", drop_name=None))
     assert code == 0 and posted[0][0].startswith(":white_check_mark:")
+
+
+def test_a_bench_player_whose_game_has_started_can_still_be_the_drop():
+    """ESPN took a claim dropping Emari Demercado, on the bench, after his game on Monday Nov 30."""
+    wire = Wire(locked=True)
+    code, posted, _ = bid(wire)
+    assert wire.claimed == [(13, 12, 111, 222, 3)] and posted[0][0].startswith(":white_check_mark:")
+
+
+SHIPLEY = dict(_pending_claim(1, player=333), id="s1")
+CHANGE = {"action": "change", "claim": "s1", "name": "Will Shipley", "bid": 12, "drop_name": "Emari Demercado",
+          "ts": "1.2"}
+CANCEL = dict(CHANGE, action="cancel", bid=1)
+
+
+def test_change_bid_changes_the_claim_in_place_and_says_what_is_pending_now():
+    wire = Wire(pending=[SHIPLEY])
+    code, posted, _ = bid(wire, args=CHANGE)
+    assert code == 0 and wire.changed == [(13, "s1", 12)] and wire.claimed == []
+    text = posted[0][0]
+    assert text.startswith(":white_check_mark: Your claim on *Will Shipley* is now $12 (was $1). It keeps its place")
+    assert "$12 of your $55 FAAB is in pending bids, so $43 is free to bid." in text
+
+
+def test_cancel_claim_cancels_it_and_says_what_is_left():
+    wire = Wire(pending=[SHIPLEY])
+    code, posted, _ = bid(wire, args=CANCEL)
+    assert code == 0 and wire.cancelled == [(13, 12, "s1")]
+    assert posted[0][0] == (":white_check_mark: Cancelled your $1 claim on *Will Shipley*, dropping *Emari Demercado*."
+                            "\nYou have no claims pending now.")
+
+
+def test_a_claim_that_has_run_or_gone_is_left_alone():
+    for args in (CHANGE, CANCEL):
+        wire = Wire(pending=[])
+        code, posted, _ = bid(wire, args=args)
+        assert code == 0 and wire.changed == wire.cancelled == []
+        assert posted[0][0].startswith(":warning: Your claim on *Will Shipley* isn't pending any more"), args
+
+
+def test_a_change_is_checked_against_your_faab_and_the_bid_you_have():
+    for amount, said in ((56, "$56 is more than the $55 of FAAB"), (1, "is already $1. Nothing changed.")):
+        wire = Wire(pending=[SHIPLEY])
+        code, posted, _ = bid(wire, args=dict(CHANGE, bid=amount))
+        assert code == 0 and wire.changed == [] and said in posted[0][0], amount
+
+
+def test_a_shadow_run_changes_and_cancels_nothing():
+    for args in (CHANGE, CANCEL):
+        wire = Wire(pending=[SHIPLEY])
+        code, posted, printed = bid(wire, live=False, args=args)
+        assert code == 0 and posted == [] and wire.changed == wire.cancelled == [] and "(shadow run: would have" in printed
+
+
+def test_espns_refusal_to_change_or_cancel_is_said_in_the_thread():
+    wire = Wire(pending=[SHIPLEY], answer=ESPNWriteRejected(409, "TRAN_LOCKED", "too late"))
+    code, posted, _ = bid(wire, args=CANCEL)
+    assert posted[0][0].startswith(":warning: ESPN refused to cancel your claim on *Will Shipley*")
+
+
+def test_a_lost_answer_to_a_cancel_is_settled_by_reading_the_pending_claims():
+    wire = Wire(pending=[SHIPLEY], answer=requests.exceptions.ReadTimeout("read timed out"))
+    code, posted, printed = bid(wire, args=CANCEL)
+    assert "unclear answer while writing" in printed and posted[0][0].startswith(":white_check_mark: Cancelled")
+
+
+def test_with_buttons_on_every_reply_about_a_pending_claim_carries_its_buttons():
+    import json, os
+    os.environ["SLACK_BUTTONS"] = "true"
+    try:
+        replies = []
+        for wire, args in ((Wire(), BID), (Wire(pending=[SHIPLEY]), CHANGE),
+                           (Wire(pending=[dict(_pending_claim(5), id="old")]), BID)):
+            LAYOUTS.clear()
+            code, posted, _ = bid(wire, args=args)
+            first, plain = LAYOUTS[-1]
+            assert plain == [first[0]], "a plainer layout without the buttons, in case Slack refuses them"
+            replies.append((posted[0][0], first[1]))
+    finally:
+        del os.environ["SLACK_BUTTONS"]
+    placed, changed, already = replies
+    assert "change or cancel it below or in ESPN until then" in placed[0]
+    assert json.loads(placed[1]["elements"][0]["value"]) == {"a": "abc", "n": "Nobody Wanted", "b": 3,
+                                                              "d": "Bench Guy", "f": 55}
+    assert json.loads(changed[1]["elements"][1]["value"])["b"] == 12, "the buttons carry the new bid"
+    assert already[0].endswith("Change or cancel it with the buttons below or in ESPN.")
+    assert json.loads(already[1]["elements"][0]["value"])["a"] == "old"
+
+
+def test_without_buttons_replies_carry_none():
+    LAYOUTS.clear()
+    bid(Wire())
+    assert LAYOUTS[-1] == [[LAYOUTS[-1][0][0]]]
 
 
 def test_a_bid_with_room_on_the_roster_drops_nobody():

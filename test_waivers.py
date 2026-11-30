@@ -1321,11 +1321,36 @@ def test_pending_claims_lead_every_version_of_the_report():
     assert "Your pending claims" in html and "$2 of it in pending bids" in html and "raise to $8" in html
     blocks, _ = waivers.slack_layout(context, "Waivers week 3", report)
     texts = _texts(blocks)
-    section = next(t for t in texts if t.startswith("*Your pending claims*"))
-    assert "• *Will Shipley* (RB, PHI): $1, dropping" in section and "*raise to $8*: $1 is under" in section
-    assert "*cancel*: his game" in section
-    assert any("$2 in" not in t and "$53 is free to bid" in t for t in _contexts(blocks))
+    first = texts.index("*Your pending claims*")
+    shipley, thomas = texts[first + 1:first + 3]
+    assert shipley.startswith("*Will Shipley* (RB, PHI): $1, dropping") and "\n*raise to $8*: $1 is under" in shipley
+    assert thomas.startswith("*Brian Thomas Jr.* (WR, JAX)") and "\n*cancel*: his game" in thomas
+    assert not any(b["type"] == "actions" for b in blocks), "no buttons until the Worker is on"
+    assert any("$53 is free to bid" in t and "Change or cancel a claim in ESPN." in t for t in _contexts(blocks))
     assert "FAAB $55 of $100, $2 of it in pending bids" in _contexts(blocks)[0]
+    _within_slacks_limits(blocks)
+
+
+def test_with_buttons_each_pending_claim_can_be_changed_or_cancelled_from_slack():
+    import json
+    context = _with_claims()
+    os.environ["SLACK_BUTTONS"] = "true"
+    try:
+        blocks, _ = waivers.slack_layout(context, "Waivers week 3", "report")
+    finally:
+        del os.environ["SLACK_BUTTONS"]
+    actions = [b for b in blocks if b["type"] == "actions"]
+    assert len(actions) == 2, "one row of buttons a claim"
+    change, cancel = actions[0]["elements"]
+    assert [change["text"]["text"], change["action_id"], cancel["text"]["text"], cancel["action_id"]] == \
+        ["Change bid", "change", "Cancel claim", "cancel"]
+    assert cancel["style"] == "danger" and "Cancel your $1 claim on *Will Shipley*" in cancel["confirm"]["text"]["text"]
+    value = json.loads(change["value"])
+    assert value == {"a": "a", "n": "Will Shipley", "t": "RB · PHI", "b": 1, "d": value["d"],
+                     "r": [8, 18], "k": "raise", "c": 8, "y": "$1 is under today's range", "f": 55}
+    assert value["d"] == context["claims"][0]["drop"]["name"]
+    assert json.loads(actions[1]["elements"][0]["value"])["r"] is None, "nothing to range a claim to cancel"
+    assert any("Change bid or Cancel claim does it in ESPN" in t for t in _contexts(blocks))
     _within_slacks_limits(blocks)
 
 

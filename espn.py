@@ -312,6 +312,15 @@ def claim_body(team_id, week, add_id, drop_id=None, bid=0):
             "scoringPeriodId": week, "executionType": "EXECUTE", "items": items}
 
 
+def droppable(player):
+    """Whether a claim may drop him: anyone on the bench or IR, and a starter until his game kicks off.
+
+    ESPN took a claim dropping a bench player whose game had started (Nov 30); the claim runs later. A
+    starter whose game has started is left alone, so his points this week aren't put at risk.
+    """
+    return not player.get("locked") or player.get("slot") in (BENCH, IR)
+
+
 def cancel_body(team_id, week, claim_id, swid):
     """The transaction that cancels a pending claim, as ESPN's site sends it (no items; memberId is your SWID)."""
     return {"isLeagueManager": False, "teamId": team_id, "type": "WAIVER",

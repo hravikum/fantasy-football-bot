@@ -1,10 +1,11 @@
-// Fantasy bot: the Slack end of the Bid button. Paste this whole file into a Cloudflare Worker.
+// Fantasy bot: the Slack end of the Bid, Change bid and Cancel claim buttons. Paste this whole file into a
+// Cloudflare Worker.
 //
-// Slack sends every tap on a Bid button, and every bid form you submit, to this Worker's address. It
-// checks the request really came from Slack and from you, opens the bid form when you tap Bid, and when
-// you submit the form it starts the bot's "claim" job on GitHub (claim.py), which places the claim in
-// ESPN and says how it went in the waiver report's thread. It keeps nothing itself: the button carries
-// all the form needs (waivers.bid_button), and the form carries all the job needs.
+// Slack sends every tap on those buttons, and every form you submit, to this Worker's address. It checks
+// the request really came from Slack and from you. Bid and Change bid open a form; submitting it, or
+// confirming Cancel claim, starts the bot's "claim" job on GitHub (claim.py), which places, changes or
+// cancels the claim in ESPN and says how it went in the thread. It keeps nothing itself: a button carries
+// all its form needs (waivers.bid_button, slack.claim_actions), and the form carries all the job needs.
 //
 // Secrets, set in Cloudflare on the Worker (Settings, Variables and Secrets), never in this file:
 //   SLACK_SIGNING_SECRET  the Slack app's Signing Secret (api.slack.com/apps, Basic Information)
@@ -31,10 +32,13 @@ export default {
       return ok();
     }
     if (payload.type === "block_actions") {
-      return openForm(payload, env);
+      return tapped(payload, env, ctx);
     }
     if (payload.type === "view_submission" && payload.view && payload.view.callback_id === "bid") {
       return submit(payload, env, ctx);
+    }
+    if (payload.type === "view_submission" && payload.view && payload.view.callback_id === "change") {
+      return submitChange(payload, env, ctx);
     }
     return ok();
   },
@@ -66,16 +70,29 @@ function sameText(a, b) {
   return difference === 0;
 }
 
-async function openForm(payload, env) {
+// Where to answer: the channel, and the thread the tapped message is in (its parent's ts, since Slack
+// threads a reply only under the parent).
+export function whereFrom(payload) {
+  const container = payload.container || {};
+  const message = payload.message || {};
+  return {
+    ch: (payload.channel && payload.channel.id) || container.channel_id,
+    ts: message.thread_ts || container.thread_ts || container.message_ts || message.ts,
+  };
+}
+
+async function tapped(payload, env, ctx) {
   const action = (payload.actions || [])[0];
-  if (!action || action.action_id !== "bid") {
+  const forms = { bid: bidForm, change: changeForm };
+  if (!action || !(action.action_id in forms || action.action_id === "cancel")) {
     return ok();
   }
-  const where = {
-    ch: (payload.channel && payload.channel.id) || (payload.container && payload.container.channel_id),
-    ts: (payload.container && payload.container.message_ts) || (payload.message && payload.message.ts),
-  };
-  const answer = await slack("views.open", { trigger_id: payload.trigger_id, view: bidForm(JSON.parse(action.value), where) }, env);
+  const where = whereFrom(payload);
+  if (action.action_id === "cancel") {   // Slack has already asked "Cancel this claim?"
+    return cancel(JSON.parse(action.value), where, env, ctx);
+  }
+  const view = forms[action.action_id](JSON.parse(action.value), where);
+  const answer = await slack("views.open", { trigger_id: payload.trigger_id, view }, env);
   if (!answer.ok) {
     console.log(`views.open failed: ${answer.error}`);
   }
@@ -111,9 +128,78 @@ export function bidForm(bid, where) {
       { type: "input", block_id: "amount", label: plain("Your bid, in dollars"), element: amount },
       { type: "input", block_id: "drop", label: plain("Drop"), element: drop },
       { type: "context", elements: [mrkdwn("This places a claim in ESPN. It goes through at the next waiver run "
-        + "unless someone outbids you; until then you can change or cancel it in ESPN.")] },
+        + "unless someone outbids you; until then you can change or cancel it from the buttons on the reply, "
+        + "or in ESPN.")] },
     ],
   };
+}
+
+// The Change bid form: the claim as it stands, the call on it, and the new amount.
+export function changeForm(claim, where) {
+  const call = claim.k === "raise" || claim.k === "lower" ? `*${claim.k} to $${claim.c}*` : claim.k ? claim.k : null;
+  const range = claim.r ? (claim.r[0] === claim.r[1] ? `$${claim.r[0]}` : `$${claim.r[0]}-${claim.r[1]}`) : null;
+  const amount = { type: "number_input", action_id: "amount", is_decimal_allowed: false, min_value: "0",
+    max_value: String(claim.f), initial_value: String(Math.min(claim.c ?? claim.b, claim.f)) };
+  const lines = [`*${esc(claim.n)}*` + (claim.t ? `   ${esc(claim.t)}` : ""),
+    `Your bid $${claim.b}` + (claim.d ? `, dropping ${esc(claim.d)}` : "")];
+  if (call) {
+    lines.push(`Call: ${call}` + (claim.y ? ` · _${esc(claim.y)}_` : ""));
+  }
+  lines.push((range ? `Range ${range} · ` : "") + `FAAB left $${claim.f}`);
+  return {
+    type: "modal",
+    callback_id: "change",
+    title: plain("Change bid"),
+    submit: plain("Change bid"),
+    close: plain("Back"),
+    private_metadata: JSON.stringify({ a: claim.a, n: claim.n, b: claim.b, d: claim.d || null, f: claim.f,
+      ch: where.ch, ts: where.ts }),
+    blocks: [
+      { type: "section", text: mrkdwn(lines.join("\n")) },
+      { type: "input", block_id: "amount", label: plain("New bid, in dollars"), element: amount },
+      { type: "context", elements: [mrkdwn("This changes the bid on your claim in ESPN. It keeps its place in "
+        + "your claims and runs at the same time.")] },
+    ],
+  };
+}
+
+async function submitChange(payload, env, ctx) {
+  const form = JSON.parse(payload.view.private_metadata);
+  const amount = Number(payload.view.state.values.amount.amount.value);
+  if (!Number.isInteger(amount) || amount < 0 || amount > form.f) {
+    return errors({ amount: `A whole number of dollars from 0 to ${form.f}.` });
+  }
+  if (amount === form.b) {
+    return errors({ amount: `That's your bid already: $${form.b}.` });
+  }
+  const args = { action: "change", claim: form.a, name: form.n, bid: amount, drop_name: form.d, ts: form.ts };
+  const started = await startClaim(args, env);
+  if (started.status !== 204) {
+    return errors({ amount: `GitHub didn't start the change (HTTP ${started.status}). Try again in a minute.` });
+  }
+  await say(form.ch, form.ts, `Changing your bid on ${esc(form.n)} from $${form.b} to $${amount}… the answer `
+    + "follows here in about half a minute.", env, ctx);
+  return ok();
+}
+
+async function cancel(claim, where, env, ctx) {
+  const args = { action: "cancel", claim: claim.a, name: claim.n, bid: claim.b, drop_name: claim.d || null,
+    ts: where.ts };
+  const started = await startClaim(args, env);
+  const text = started.status === 204
+    ? `Cancelling your $${claim.b} claim on ${esc(claim.n)}… the answer follows here in about half a minute.`
+    : `:warning: GitHub didn't start the cancel (HTTP ${started.status}). Try again in a minute, or cancel it in ESPN.`;
+  await say(where.ch, where.ts, text, env, ctx);
+  return ok();
+}
+
+async function say(channel, ts, text, env, ctx) {
+  const posting = slack("chat.postMessage", { channel, thread_ts: ts, unfurl_links: false, text }, env);
+  if (ctx && ctx.waitUntil) {
+    ctx.waitUntil(posting); // Slack gets its answer now; the note follows a moment later
+  } else {
+    await posting;
+  }
 }
 
 async function submit(payload, env, ctx) {
@@ -142,7 +228,8 @@ async function submit(payload, env, ctx) {
   return ok();
 }
 
-// The same request cron-job.org sends for the scheduled runs (timers.py), with the bid as the job's input.
+// The same request cron-job.org sends for the scheduled runs (timers.py), with the bid, change or cancel as
+// the job's input.
 function startClaim(args, env) {
   return fetch(`https://api.github.com/repos/${REPO}/actions/workflows/bot.yml/dispatches`, {
     method: "POST",

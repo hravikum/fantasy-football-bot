@@ -199,9 +199,31 @@ def table(rows, right=()):
             "rows": [[{"type": "raw_text", "text": str(cell) or "-"} for cell in row] for row in rows]}
 
 
-def button(text, action_id, value):
-    """A button. value, at most 2,000 characters, comes back with the tap: the Worker keeps nothing."""
-    return {"type": "button", "text": {"type": "plain_text", "text": text}, "action_id": action_id, "value": value}
+def button(text, action_id, value, style=None, confirm=None):
+    """A button. value, at most 2,000 characters, comes back with the tap: the Worker keeps nothing.
+    style: "primary" or "danger". confirm: (title, question in mrkdwn, yes, no), asked before the tap is sent."""
+    element = {"type": "button", "text": {"type": "plain_text", "text": text}, "action_id": action_id, "value": value}
+    if style:
+        element["style"] = style
+    if confirm:
+        title, question, yes, no = confirm
+        element["confirm"] = {"title": {"type": "plain_text", "text": title}, "text": {"type": "mrkdwn", "text": question},
+                              "confirm": {"type": "plain_text", "text": yes}, "deny": {"type": "plain_text", "text": no}}
+    return element
+
+
+def claim_actions(claim):
+    """Change bid and Cancel claim buttons for one pending claim. claim: what the Worker needs, kept short
+    (its JSON is at most 2,000 characters): "a" the claim's id, "n" the player, "b" the bid, "d" the drop,
+    and for the form "t" his position and team, "r" today's range, "k" "c" "y" the call, its bid and why,
+    "f" FAAB left. Cancel asks first."""
+    value = json.dumps(claim, separators=(",", ":"))
+    question = f"Cancel your ${claim['b']} claim on *{escape(claim['n'])}*" + (
+        f", dropping {escape(claim['d'])}" if claim.get("d") else "") + "? This cancels it in ESPN."
+    return {"type": "actions", "elements": [
+        button("Change bid", "change", value),
+        button("Cancel claim", "cancel", value, style="danger",
+               confirm=("Cancel this claim?", question, "Cancel claim", "Keep it"))]}
 
 
 def link(url, title):

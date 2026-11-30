@@ -2,7 +2,7 @@
 // Nothing here reaches Slack or GitHub: fetch is replaced by a fake that records each request.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import worker, { bidForm, fromSlack } from "./worker.js";
+import worker, { bidForm, changeForm, fromSlack, whereFrom } from "./worker.js";
 
 const ENV = { SLACK_SIGNING_SECRET: "shh", SLACK_BOT_TOKEN: "xoxb-test", SLACK_USER_ID: "U0HARI",
   GITHUB_TOKEN: "github-test" };
@@ -40,6 +40,20 @@ function submission(amount, drop = "4362478", dropName = "Emari Demercado") {
 }
 
 const DISPATCH = "https://api.github.com/repos/hravikum/fantasy-football-bot/actions/workflows/bot.yml/dispatches";
+const CLAIM = { a: "s1", n: "Will Shipley", t: "RB · PHI", b: 1, d: "Emari Demercado", r: [8, 18], k: "raise", c: 12,
+  y: "Barkley's stinger recurs", f: 55 };
+
+function tapOn(actionId, value = CLAIM, message = {}) {
+  return { type: "block_actions", user: { id: "U0HARI" }, trigger_id: "trig-2", channel: { id: "C0CHAN" },
+    container: { message_ts: "1.2", channel_id: "C0CHAN", ...message.container }, message: message.message,
+    actions: [{ action_id: actionId, value: JSON.stringify(value) }] };
+}
+
+function changed(amount, claim = CLAIM) {
+  const view = changeForm(claim, { ch: "C0CHAN", ts: "1.2" });
+  return { type: "view_submission", user: { id: "U0HARI" }, view: { ...view, state: { values: {
+    amount: { amount: { type: "number_input", value: String(amount) } } } } } };
+}
 const tests = {
   async "only Slack's signed, recent requests get through"() {
     assert.equal((await worker.fetch(signed(tap(), { secret: "wrong" }), ENV)).status, 401);
@@ -114,6 +128,69 @@ const tests = {
       assert.match(answer.errors.amount, /from 0 to 55/);
     }
     assert.equal(sent.length, 0, "nothing started");
+  },
+
+  async "Change bid opens a form with the claim, the call and its amount filled in"() {
+    await worker.fetch(signed(tapOn("change")), ENV);
+    const [call] = sent;
+    assert.equal(call.url, "https://slack.com/api/views.open");
+    const view = call.body.view;
+    assert.equal(view.callback_id, "change");
+    assert.equal(view.blocks[0].text.text, "*Will Shipley*   RB · PHI\nYour bid $1, dropping Emari Demercado\n"
+      + "Call: *raise to $12* · _Barkley's stinger recurs_\nRange $8-18 · FAAB left $55");
+    const amount = view.blocks[1].element;
+    assert.deepEqual([amount.initial_value, amount.min_value, amount.max_value], ["12", "0", "55"]);
+    assert.deepEqual(JSON.parse(view.private_metadata),
+      { a: "s1", n: "Will Shipley", b: 1, d: "Emari Demercado", f: 55, ch: "C0CHAN", ts: "1.2" });
+  },
+
+  async "a claim from a bid's reply, with no call or range, opens at its own bid"() {
+    const view = changeForm({ a: "abc", n: "Nobody Wanted", b: 3, d: null, f: 55 }, { ch: "C0CHAN", ts: "1.2" });
+    assert.equal(view.blocks[0].text.text, "*Nobody Wanted*\nYour bid $3\nFAAB left $55");
+    assert.equal(view.blocks[1].element.initial_value, "3");
+  },
+
+  async "submitting a change starts the claim job and says so in the thread"() {
+    replies[DISPATCH] = { status: 204 };
+    const response = await worker.fetch(signed(changed(12)), ENV);
+    assert.equal(await response.text(), "", "an empty answer closes the form");
+    const [dispatch, note] = sent;
+    assert.equal(dispatch.body.inputs.job, "claim");
+    assert.deepEqual(JSON.parse(dispatch.body.inputs.args),
+      { action: "change", claim: "s1", name: "Will Shipley", bid: 12, drop_name: "Emari Demercado", ts: "1.2" });
+    assert.deepEqual([note.body.channel, note.body.thread_ts], ["C0CHAN", "1.2"]);
+    assert.match(note.body.text, /^Changing your bid on Will Shipley from \$1 to \$12…/);
+  },
+
+  async "a change to the same bid, or past your FAAB, keeps the form open"() {
+    for (const [amount, said] of [[1, /That's your bid already: \$1/], [56, /from 0 to 55/]]) {
+      const answer = await (await worker.fetch(signed(changed(amount)), ENV)).json();
+      assert.match(answer.errors.amount, said);
+    }
+    assert.equal(sent.length, 0, "nothing started");
+  },
+
+  async "Cancel claim, once Slack has asked, starts the cancel and says so in the thread"() {
+    replies[DISPATCH] = { status: 204 };
+    const response = await worker.fetch(signed(tapOn("cancel")), ENV);
+    assert.equal(response.status, 200);
+    const [dispatch, note] = sent;
+    assert.deepEqual(JSON.parse(dispatch.body.inputs.args),
+      { action: "cancel", claim: "s1", name: "Will Shipley", bid: 1, drop_name: "Emari Demercado", ts: "1.2" });
+    assert.match(note.body.text, /^Cancelling your \$1 claim on Will Shipley…/);
+  },
+
+  async "a cancel GitHub won't start is said in the thread"() {
+    replies[DISPATCH] = { status: 401, json: { message: "Bad credentials" } };
+    await worker.fetch(signed(tapOn("cancel")), ENV);
+    assert.match(sent[1].body.text, /GitHub didn't start the cancel \(HTTP 401\)/);
+  },
+
+  async "a tap on a reply in a thread answers in that thread, not under the reply"() {
+    const payload = tapOn("cancel", CLAIM, { container: { message_ts: "9.9", thread_ts: "1.2" },
+      message: { ts: "9.9", thread_ts: "1.2" } });
+    assert.deepEqual(whereFrom(payload), { ch: "C0CHAN", ts: "1.2" });
+    assert.deepEqual(whereFrom(tap()), { ch: "C0CHAN", ts: "1.2" }, "a tap on the report itself");
   },
 
   async "if GitHub won't start the job, the form stays open and says so"() {

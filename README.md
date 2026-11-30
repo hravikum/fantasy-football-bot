@@ -224,9 +224,9 @@ With the repository variable `SLACK_BUTTONS` set to `true`, each card in the wai
 still on waivers has a Bid button. It opens a form with Claude's call, the range and your FAAB left,
 where you type the amount ($0 and up) and pick who to drop. Submitting starts the `claim` job on GitHub
 (`claim.py`), which checks again on ESPN (he is still on waivers, you have no claim on him already, the
-drop is still yours and his game hasn't started, the bid is within your FAAB), places the claim and
-answers in the report's thread, usually within a minute. Change or cancel a claim in ESPN until waivers
-run. A player who has cleared waivers has no button yet: add him in ESPN.
+drop is still yours, on the bench or IR or a starter whose game hasn't started, and the bid is within your
+FAAB), places the claim and answers in the report's thread, usually within a minute. A player who has
+cleared waivers has no button yet: add him in ESPN.
 
 The reply to a bid also says how much of your FAAB all your pending claims now promise, and warns when they
 add up to more than you have or two of them drop the same player. Each morning the waiver report reads your
@@ -235,6 +235,12 @@ raise or lower it to today's range, or cancel it when he no longer helps (a one-
 over). The rest of the report assumes every one goes through: the player is yours, his drop is gone and
 his bid is spent, so nobody is listed twice, no drop is offered twice, and new bids are capped by the FAAB
 left after them. A claim that loses shows up in the next morning's report, which plans from then.
+
+Each pending claim in the report, and the reply to each bid, has Change bid and Cancel claim buttons.
+Change bid opens a form with the new amount filled in from the call; Cancel claim asks first. Either starts
+the same `claim` job, which changes the bid in place (the claim keeps its place in your order) or cancels
+it, the way ESPN's own Pending Moves page does, and answers in the thread. You can still change or cancel
+in ESPN. After changing `slack-worker/worker.js`, paste it into the Worker again (Edit code, Deploy).
 
 Slack can only send a tap to a web address that answers within three seconds, and the bot's runs come
 and go, so a small Cloudflare Worker (`slack-worker/worker.js`, on Cloudflare's free plan) receives the

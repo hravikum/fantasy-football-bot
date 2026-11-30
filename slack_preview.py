@@ -62,12 +62,13 @@ def waiver_report():
            {"call": "skip", "bid": None, "drop": None, "why": "One streaming QB is enough"}),
     ]
     shipley = fa("Will Shipley", "RB", PHI, 3, 0.0, 4.2, 1.5, 0.0, 0.0, 0, (8, 18), drop="Emari Demercado", weeks=0)
-    shipley.update(drop={"name": "Emari Demercado"}, clears=datetime(2026, 12, 2, 3), claim={"bid": 1},
+    shipley.update(drop={"name": "Emari Demercado"}, clears=datetime(2026, 12, 2, 3), claim={"id": "sample-1", "bid": 1},
                    role={"lead": "Saquon Barkley", "lead_touches": 5, "lead_usual": 15, "lead_status": "ACTIVE",
                          "week": 12, "touches": 11, "usual": 1},
                    call={"call": "raise", "bid": 12, "why": "Barkley's stinger recurs; Shipley is the only backup back"})
     thomas = fa("Brian Thomas Jr.", "WR", JAX, 38, 2.8, 10.2, 5.5, 0.0, 0.0, 0, (0, 1), weeks=0)
-    thomas.update(drop={"name": "Quentin Johnston"}, clears=datetime(2026, 12, 2, 3), claim={"bid": 1}, locked=True)
+    thomas.update(drop={"name": "Quentin Johnston"}, clears=datetime(2026, 12, 2, 3), claim={"id": "sample-2", "bid": 1},
+                  locked=True)
     for judged in (shipley, thomas):
         judged["verdict"] = waivers.claim_verdict(judged)
     context = {"week": 12, "budget": 100, "budget_left": 55, "minimum_bid": 0, "rivals": [100, 95, 83, 60, 41],
