@@ -70,6 +70,40 @@ def all_bids(espn, week):
     return bids
 
 
+def _transactions(data):
+    """Every transaction anywhere in an ESPN answer."""
+    if isinstance(data, dict):
+        if "items" in data and "status" in data:
+            yield data
+        for value in data.values():
+            yield from _transactions(value)
+    elif isinstance(data, list):
+        for value in data:
+            yield from _transactions(value)
+
+
+def pending(espn, team_id):
+    """Your claims waiting for a waiver run, in the order ESPN tries them (its subOrder):
+    [{"id", "player_id", "drop_id", "bid", "order"}]. Claims placed in ESPN count as well as Slack's.
+
+    mPendingTransactions is the view to read: a claim cancelled in ESPN leaves it, though the claim itself
+    still reads PENDING in mTransactions2 (claim_probe.py, Nov 26).
+    """
+    found, seen = [], set()
+    for transaction in _transactions(espn.league("mPendingTransactions")):
+        key = transaction.get("id") or id(transaction)
+        add = next((item.get("playerId") for item in transaction["items"] if item.get("type") == "ADD"), None)
+        if (transaction.get("teamId") != team_id or transaction.get("type") != "WAIVER"
+                or transaction.get("status") != "PENDING" or add is None or key in seen):
+            continue
+        seen.add(key)
+        found.append({"id": transaction.get("id"), "player_id": add,
+                      "drop_id": next((item.get("playerId") for item in transaction["items"]
+                                       if item.get("type") == "DROP"), None),
+                      "bid": transaction.get("bidAmount") or 0, "order": transaction.get("subOrder")})
+    return sorted(found, key=lambda claim: claim["order"] if isinstance(claim["order"], int) else 99)
+
+
 def auctions(bids, me):
     """One auction per player per waiver run, oldest first.
 

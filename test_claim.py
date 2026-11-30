@@ -156,6 +156,105 @@ def test_the_check_says_plainly_whether_the_claim_is_still_pending():
     assert code == 0 and "Not in your pending claims any more: cancelled." in printed
 
 
+class ProbeWire(FakeLeague):
+    """ESPN as --change and --cancel see it: your pending claims, and what each guess does to them."""
+
+    def __init__(self, on_change="in place", refuse=False):
+        super().__init__()
+        self.pending = [{"id": "abc", "teamId": 13, "type": "WAIVER", "status": "PENDING", "bidAmount": 0,
+                         "subOrder": 1, "items": [{"type": "ADD", "playerId": 111}, {"type": "DROP", "playerId": 222}]}]
+        self.on_change, self.refuse, self.sent = on_change, refuse, []
+
+    def league(self, *views, week=None, headers=None):
+        if "mPendingTransactions" in views:
+            return {"transactions": self.pending}
+        return FakeLeague.league(self, *views, week=week, headers=headers)
+
+    def transaction(self, body):
+        self.sent.append(body)
+        if self.refuse:
+            raise ESPNWriteRejected(409, "TRAN_INVALID", "no")
+        if body.get("executionType") == "CANCEL":
+            self.pending = [t for t in self.pending if t["id"] != body["relatedTransactionId"]]
+            return {"id": "zzz", "status": "CANCELED"}
+        new = dict(self.pending[0], bidAmount=body["bidAmount"])
+        if self.on_change == "in place":
+            self.pending = [new]
+        elif self.on_change == "replaced":
+            self.pending = [dict(new, id="def")]
+        else:
+            self.pending = self.pending + [dict(new, id="def")]
+        return {"id": new["id"], "status": "PENDING"}
+
+
+def probe_with_log(argv, league, placed=("abc",)):
+    saved = claim_probe.ESPN.from_env, claim_probe.LOG
+    claim_probe.ESPN.from_env = lambda: league
+    claim_probe.LOG = Path(tempfile.mkdtemp()) / "claim_probe.log"
+    claim_probe.LOG.write_text("".join(f"{claim_probe.PLACED}{c}\n" for c in placed))
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = claim_probe.main(argv)
+        return code, out.getvalue(), claim_probe.LOG.read_text()
+    finally:
+        claim_probe.ESPN.from_env, claim_probe.LOG = saved
+
+
+def test_the_probe_marks_the_claims_it_places_so_it_may_change_or_cancel_them():
+    _, _, logged = probe(["--send", "111", "222"], FakeLeague())
+    assert f"{claim_probe.PLACED}abc\n" in logged
+
+
+def test_the_probe_never_changes_or_cancels_a_claim_it_did_not_place():
+    for argv in (["--change", "real", "1"], ["--cancel", "real"]):
+        league = ProbeWire()
+        code, printed, _ = probe_with_log(argv, league)
+        assert code == 1 and "wasn't placed by this probe" in printed and league.sent == [], argv
+
+
+def test_the_probe_tries_a_change_and_says_what_espn_made_of_it():
+    for on_change, said in (("in place", "ESPN changed the bid in place."),
+                            ("replaced", "ESPN replaced the claim with a new one, id def."),
+                            ("second", "ESPN made a second claim instead of changing the first.")):
+        league = ProbeWire(on_change)
+        code, printed, logged = probe_with_log(["--change", "abc", "1"], league)
+        assert code == 0 and said in printed, on_change
+        assert league.sent == [claim_probe.change_body(13, 12, {"id": "abc", "player_id": 111, "drop_id": 222}, 1)]
+        assert league.sent[0]["relatedTransactionId"] == "abc" and league.sent[0]["bidAmount"] == 1
+        if on_change != "in place":
+            assert f"{claim_probe.PLACED}def\n" in logged, "a claim ESPN made from the probe's is the probe's too"
+
+
+def test_the_probe_tries_a_cancel_and_reads_it_back():
+    league = ProbeWire()
+    code, printed, _ = probe_with_log(["--cancel", "abc"], league)
+    assert code == 0 and "Cancelled: it is no longer in your pending claims." in printed
+    assert league.sent == [{"isLeagueManager": False, "teamId": 13, "type": "WAIVER", "executionType": "CANCEL",
+                            "scoringPeriodId": 12, "relatedTransactionId": "abc", "items": []}]
+
+
+def test_a_refused_guess_changes_nothing_and_says_to_cancel_by_hand():
+    for argv in (["--change", "abc", "1"], ["--cancel", "abc"]):
+        code, printed, _ = probe_with_log(argv, ProbeWire(refuse=True))
+        assert code == 1 and "ESPN refused it: 409 TRAN_INVALID" in printed and "Nothing changed." in printed, argv
+
+
+def test_the_probe_shows_every_record_of_a_claim_in_full():
+    code, printed, _ = probe_with_log(["--show", "abc"], ProbeWire(), placed=())
+    assert code == 0 and '"subOrder": 1' in printed and "record(s) of abc this week" in printed
+
+
+def test_a_raw_transaction_is_refused_for_any_team_but_yours():
+    espn = espn_with(Reply(200, {"status": "CANCELED"}))
+    for body in ({"teamId": 4}, {}):
+        try:
+            espn.transaction(body)
+            raise AssertionError("should have refused")
+        except ESPNError:
+            assert espn.session.sent == []
+    assert espn.transaction({"teamId": 13})["status"] == "CANCELED"
+
+
 class Wire:
     """ESPN as claim.py sees it: one player and his status, your roster, your pending claims, the claim."""
     season = 2026
@@ -164,10 +263,13 @@ class Wire:
         self.status, self.pending, self.locked, self.spent, self.answer = status, list(pending), locked, spent, answer
         self.claimed, self.my_team_id = [], None
 
+    names = {}   # other free agents ESPN knows, by id
+
     def league(self, *views, week=None, headers=None):
         if "kona_player_info" in views:
             entry = {"status": self.status, "player": {"id": 111, "fullName": "Nobody Wanted"}}
-            return {"players": [entry] if self.status else []}
+            others = [{"status": "WAIVERS", "player": {"id": pid, "fullName": name}} for pid, name in self.names.items()]
+            return {"players": ([entry] if self.status else []) + others}
         if "mPendingTransactions" in views:
             return {"transactions": self.pending}
         return {"scoringPeriodId": 12, "teams": [{"id": 13, "transactionCounter": {"acquisitionBudgetSpent": self.spent}}],
@@ -221,7 +323,8 @@ def test_a_bid_from_slack_is_placed_and_said_so_in_the_reports_thread():
     code, posted, _ = bid(wire)
     assert code == 0 and wire.claimed == [(13, 12, 111, 222, 3)]
     assert posted == [(":white_check_mark: Bid $3 on *Nobody Wanted*, dropping *Bench Guy* placed. It goes through at "
-                       "the next waiver run unless someone outbids you; change or cancel it in ESPN until then.", "1.2")]
+                       "the next waiver run unless someone outbids you; change or cancel it in ESPN until then.\n"
+                       "$3 of your $55 FAAB is in pending bids, so $52 is free to bid.", "1.2")]
 
 
 def test_a_bid_is_checked_again_before_it_is_sent():
@@ -234,6 +337,29 @@ def test_a_bid_is_checked_again_before_it_is_sent():
     wire = Wire()
     code, posted, _ = bid(wire, args=dict(BID, drop=999))
     assert wire.claimed == [] and "no longer on your roster" in posted[0][0]
+
+
+def test_after_a_bid_the_thread_says_what_all_your_pending_claims_promise_and_where_they_clash():
+    """Will Shipley ($1, dropping Emari Demercado) was pending when a second bid came from the same report, whose
+    form still offered Demercado."""
+    shipley = dict(_pending_claim(1, player=333), id="shipley")
+    wire = Wire(pending=[shipley], spent=97)                    # $3 left
+    wire.names = {333: "Will Shipley"}
+    code, posted, _ = bid(wire)
+    text = posted[0][0]
+    assert code == 0 and text.startswith(":white_check_mark: Bid $3 on *Nobody Wanted*")
+    assert "Your pending claims: $1 on Will Shipley (dropping Bench Guy); $3 on Nobody Wanted (dropping Bench Guy)." \
+        in text
+    assert "$4 of your $3 FAAB is in pending bids, so $0 is free to bid." in text
+    assert ":warning: Together they come to more than the $3 you have" in text
+    assert ":warning: Bench Guy is the drop on your claims on Will Shipley and Nobody Wanted" in text
+
+
+def test_the_bid_is_said_placed_even_when_the_note_cannot_be_written():
+    wire = Wire()
+    wire.roster_entries = lambda team_id, week: (_ for _ in ()).throw(ESPNError("down"))
+    code, posted, printed = bid(wire, args=dict(BID, drop="none", drop_name=None))
+    assert code == 0 and posted[0][0].startswith(":white_check_mark:")
 
 
 def test_a_bid_with_room_on_the_roster_drops_nobody():

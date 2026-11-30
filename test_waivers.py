@@ -1187,6 +1187,312 @@ def test_slack_shows_ten_cards_and_leaves_the_rest_to_the_thread():
     assert len(next(b for b in table_layout if b["type"] == "table")["rows"]) == 14
 
 
+def pending_claim(person, bid, drop=None, order=1):
+    return {"id": f"claim-{person['id']}", "player_id": person["id"], "drop_id": drop["id"] if drop else None,
+            "bid": bid, "order": order}
+
+
+def test_a_player_you_have_claimed_is_not_listed_again_and_his_drop_is_spoken_for():
+    """Nov 28-30: a $1 claim on Will Shipley, dropping Emari Demercado, sat in ESPN while three mornings'
+    reports listed him for a bid ($8, $8, $12)."""
+    roster = roster_at_capacity()
+    claimed, other = free_agent("WR", 14.0, season=238.0), free_agent("WR", 13.5, season=230.0)
+    claims = [pending_claim(claimed, 1, drop=roster["bench_rb"])]
+    planned = waivers.planning_roster(list(roster.values()), claims, {claimed["id"]: claimed})
+    assert claimed in planned and roster["bench_rb"] not in planned, "planned as if the claim goes through"
+    assert claimed["claim"] is claims[0] and claimed["slot"] == BENCH
+    scored = waivers.score_pool(planned, [other], SLOTS, GAMES)
+    assert [c["id"] for c in scored] == [other["id"]]
+    assert scored[0]["drop"]["id"] not in (claimed["id"], roster["bench_rb"]["id"]), \
+        "a claimed player isn't yours to drop yet, and his drop is already promised"
+    target, _ = plan(planned, SLOTS, GAMES)
+    drops = waivers.drop_candidates(planned, target, SLOTS, [(0, GAMES)], 0)
+    assert claimed not in drops and roster["bench_rb"] not in drops
+
+
+def test_a_claim_on_someone_espn_no_longer_lists_is_not_planned_on():
+    roster = roster_at_capacity()
+    gone = free_agent("WR", 14.0)
+    planned = waivers.planning_roster(list(roster.values()), [pending_claim(gone, 3, drop=roster["bench_rb"])], {})
+    assert planned == list(roster.values()), "he can't arrive, so his drop stays"
+
+
+def judge(roster, person, bid, drop, band=(8, 18), games=GAMES, byes=None, week=0):
+    """One pending claim scored and given the numbers' verdict, the way gather does it."""
+    planned = waivers.planning_roster(list(roster.values()), [pending_claim(person, bid, drop)], {person["id"]: person})
+    judged, = waivers.judge_claims(planned, list(roster.values()), SLOTS, games, byes, week)
+    judged["bid"] = band
+    judged["verdict"] = waivers.claim_verdict(judged)
+    return judged
+
+
+def test_a_pending_claim_is_scored_after_its_own_drop():
+    roster = roster_at_capacity()
+    judged = judge(roster, free_agent("WR", 14.0, season=238.0), 1, roster["bench_rb"])
+    assert judged["drop"] is roster["bench_rb"] and judged["gain"] == 4.0, "the same gain a new claim would show"
+
+
+def test_a_bid_under_todays_range_says_raise_one_over_says_lower_and_one_inside_says_keep():
+    roster = roster_at_capacity()
+    for bid, said in ((1, {"call": "raise", "bid": 8, "why": "$1 is under today's range"}),
+                      (25, {"call": "lower", "bid": 18, "why": "$25 is over today's range"}),
+                      (12, {"call": "keep", "bid": None, "why": "in today's range"})):
+        assert judge(roster, free_agent("WR", 14.0, season=238.0), bid, roster["bench_rb"])["verdict"] == said, bid
+
+
+def test_a_one_week_fill_in_whose_game_is_over_says_cancel():
+    """Brian Thomas Jr.: a $1 claim placed Sunday morning for one week's flex, still pending on Monday with his
+    game over, due to run Wednesday at the cost of Quentin Johnston."""
+    from datetime import datetime, timedelta
+    kickoff = datetime(2026, 11, 29, 13)
+    rental = free_agent("WR", 14.0, season=51.0)                     # 3 a game after this week
+    games = dict(GAMES)
+    games[1] = (9, kickoff)
+    waivers.lock_started([rental], games, kickoff + timedelta(hours=20))
+    roster = roster_at_capacity()
+    judged = judge(roster, rental, 1, roster["bench_wr"], band=(0, 1), games=games, byes={}, week=12)
+    assert judged["gain"] == 0 and judged["ahead_gain"] == 0
+    assert judged["verdict"] == {"call": "cancel", "bid": None,
+                                 "why": "his game this week has kicked off and he adds nothing after it"}
+
+
+def test_a_kicker_claimed_before_the_week_he_is_needed_says_cancel():
+    roster = roster_at_capacity(k=on_team(player("K", 17, 8.0), 30))      # NFL team 30 is off in week 3
+    judged = judge(roster, on_team(free_agent("K", 9.0, season=150.0), 31), 2, roster["k"], band=(1, 4),
+                   byes={30: {3}}, week=1)
+    assert judged["gain"] == 0 and judged["weeks_helped"] == 1
+    assert judged["verdict"] == {"call": "cancel", "bid": None,
+                                 "why": "a fill-in for a later week: claim one on that week's Tuesday"}
+
+
+def test_a_claimed_player_ruled_out_says_cancel():
+    roster = roster_at_capacity()
+    judged = judge(roster, free_agent("WR", 14.0, season=238.0, status="OUT"), 5, roster["bench_rb"])
+    assert judged["verdict"]["call"] == "cancel" and judged["verdict"]["why"] == "he is out now"
+
+
+def test_a_next_man_up_claim_is_kept_even_with_no_lineup_gain():
+    roster = roster_at_capacity()
+    back = free_agent("RB", 4.2, season=26.0)
+    back["role"] = {"lead": "Saquon Barkley", "lead_touches": 5, "lead_usual": 15, "lead_status": "ACTIVE",
+                    "week": 12, "touches": 11, "usual": 1}
+    judged = judge(roster, back, 12, roster["bench_rb"])
+    assert judged["verdict"]["call"] == "keep"
+
+
+def test_what_a_pending_bid_would_have_won():
+    judged = {"position": "WR", "claim": {"bid": 8}}
+    past = {bids.OTHER: [2] * 10 + [8] * 5 + [12] * 5}
+    assert waivers.claim_odds(judged, past) == (10, 20), "a tie at $8 goes to waiver order, so it isn't won"
+    assert waivers.claim_odds(judged, {bids.OTHER: [2] * 3}) is None, "too few claims to say"
+
+
+def _with_claims(**overrides):
+    """The sample context with a pending claim of each kind: Shipley's to raise, Thomas's to cancel."""
+    from datetime import datetime
+    context = _sample_context(**overrides)
+    roster = context["roster"]
+    shipley = dict(free_agent("RB", 4.2, season=26.0), name="Will Shipley", pro_team=21, gain=0.0, ahead_gain=0.0,
+                   season_gain=0, weeks_helped=0, bid=(8, 18), drop=roster[-1], clears=datetime(2026, 12, 2, 3),
+                   claim={"id": "a", "player_id": 1, "drop_id": roster[-1]["id"], "bid": 1, "order": 1},
+                   role={"lead": "Saquon Barkley", "lead_touches": 5, "lead_usual": 15, "lead_status": "ACTIVE",
+                         "week": 12, "touches": 11, "usual": 1})
+    shipley["verdict"] = waivers.claim_verdict(shipley)
+    thomas = dict(free_agent("WR", 10.2, season=93.0), name="Brian Thomas Jr.", pro_team=30, gain=0.0, ahead_gain=0.0,
+                  season_gain=0, weeks_helped=0, bid=(0, 1), drop=roster[-2], clears=datetime(2026, 12, 2, 3),
+                  locked=True, claim={"id": "b", "player_id": 2, "drop_id": roster[-2]["id"], "bid": 1, "order": 2})
+    thomas["verdict"] = waivers.claim_verdict(thomas)
+    context.update(claims=[shipley, thomas], committed=2, budget_left=55,
+                   past_claims={bids.IN_DEMAND: [8] * 12 + [18] * 6 + [31] * 5})
+    return context
+
+
+def test_pending_claims_lead_every_version_of_the_report():
+    context = _with_claims()
+    report = waivers.build_report(context)
+    assert "Your FAAB: $55 of $100, $2 of it in pending bids" in report
+    assert "Your pending claims:" in report and report.index("Your pending claims:") < report.index("PLAYER")
+    assert "Will Shipley (RB, PHI): $1, dropping " in report and "; runs Wed 3:00 AM" in report
+    assert "raise to $8: $1 is under today's range. Range today $8-18; $1 would have won 0 of 23 claims like it." \
+        in report.replace("\n    ", " ")
+    assert "cancel: his game this week has kicked off and he adds nothing after it." in report.replace("\n    ", " ")
+    assert "$2 of your $55 FAAB is in these bids, so $53 is free to bid." in report
+    html = waivers.build_html(context)
+    assert "Your pending claims" in html and "$2 of it in pending bids" in html and "raise to $8" in html
+    blocks, _ = waivers.slack_layout(context, "Waivers week 3", report)
+    texts = _texts(blocks)
+    section = next(t for t in texts if t.startswith("*Your pending claims*"))
+    assert "• *Will Shipley* (RB, PHI): $1, dropping" in section and "*raise to $8*: $1 is under" in section
+    assert "*cancel*: his game" in section
+    assert any("$2 in" not in t and "$53 is free to bid" in t for t in _contexts(blocks))
+    assert "FAAB $55 of $100, $2 of it in pending bids" in _contexts(blocks)[0]
+    _within_slacks_limits(blocks)
+
+
+def _contexts(blocks):
+    return [element["text"] for block in blocks if block["type"] == "context" for element in block["elements"]]
+
+
+def test_no_pending_claims_no_section_and_an_unread_list_says_so():
+    context = _sample_context()
+    assert "pending" not in waivers.build_report(context).lower()
+    context = _sample_context(claims=[], claims_unread=True)
+    for text in (waivers.build_report(context), waivers.build_html(context),
+                 "\n".join(_texts(waivers.slack_layout(context, "s", "r")[0]))):
+        assert "be read from ESPN today" in text
+
+
+def test_the_write_ups_call_on_a_pending_claim_replaces_the_numbers():
+    context = _with_claims()
+    shipley, thomas = context["claims"]
+    reply = ('Raise Shipley.\n\n```json\n{"calls": [{"player": "Will Shipley", "call": "raise", "bid": 12, '
+             '"why": "Barkley\'s stinger recurs"}, {"player": "Brian Thomas Jr.", "call": "cancel", "why": "week over"},'
+             ' {"player": "' + context["candidates"][0]["name"] + '", "call": "keep"}]}\n```')
+    prose, calls = waivers.split_calls(reply)
+    waivers.attach_calls(context["candidates"], calls)
+    waivers.attach_claim_calls(context["claims"], calls)
+    assert context["candidates"][0].get("call") is None, "a keep is for a claim, never a new bid"
+    assert shipley["call"] == {"call": "raise", "bid": 12, "why": "Barkley's stinger recurs"}
+    assert waivers.claim_lines(shipley, context)[1].startswith("raise to $12: Barkley's stinger recurs. Range today")
+    assert thomas["call"]["call"] == "cancel"
+    waivers.attach_claim_calls([shipley], {"Will Shipley": {"call": "raise", "bid": 1}})
+    assert shipley["call"]["call"] == "keep", "a raise to what he already bid is a keep"
+    waivers.attach_claim_calls([shipley], {"Will Shipley": {"call": "raise"}})
+    assert shipley["call"]["bid"] == 8, "no amount: the numbers' raise"
+
+
+def test_the_subject_counts_pending_claims_to_change():
+    context = _with_claims()
+    assert waivers.headline(context["candidates"], context["claims"]) == "1 worth a claim, 2 pending claims to change"
+    context["claims"][0]["call"] = {"call": "keep", "bid": None, "why": ""}
+    assert waivers.headline(context["candidates"], context["claims"]).endswith(", 1 pending claim to change")
+    assert waivers.headline(context["candidates"]) == "1 worth a claim"
+
+
+def test_claude_is_told_about_pending_claims_and_asked_for_a_call_on_each():
+    brief = waivers.brief_for_claude(_with_claims())
+    assert brief["faab_in_my_pending_claims"] == 2
+    shipley, thomas = brief["my_pending_claims"]
+    assert shipley["my_bid"] == 1 and shipley["suggested_bid_today"] == [8, 18] and shipley["runs"] == "Wed 3:00 AM"
+    assert shipley["my_bid_would_have_won"] == "0 of 23 past claims like it"
+    assert shipley["next_man_up"].startswith("Will Shipley is next up behind Saquon Barkley")
+    assert shipley["numbers_say"] == "raise to $8: $1 is under today's range"
+    assert thomas["his_game_this_week_has_started"] and thomas["suggested_bid_today"] is None
+    assert thomas["numbers_say"].startswith("cancel: ")
+    assert "assumes each one goes through" in brief["note_on_pending_claims"]
+    prompt = _prompt_sent()
+    assert "never suggest claiming those players again" in prompt
+    assert '"keep", "raise" or "lower" (with "bid": the new amount), or "cancel"' in prompt
+
+
+def test_a_bid_form_never_offers_a_claimed_player_as_the_drop():
+    import json
+    context = _sample_context()
+    claimed = dict(free_agent("RB", 4.0), claim={"bid": 1})
+    context["roster"] = context["roster"] + [claimed]
+    value = json.loads(waivers.bid_button(context["candidates"][0], context))
+    assert claimed["id"] not in [option[0] for option in value["o"]]
+
+
+class GatherWire:
+    """ESPN as gather() sees it: your roster, one free agent in the pool and one claimed outside it."""
+    season = 2026
+
+    def __init__(self, roster, pool, extra, pending):
+        self.roster, self.pool, self.extra, self.pending, self.asked = roster, pool, extra, pending, []
+
+    def league(self, *views, week=None, headers=None):
+        if "mPendingTransactions" in views:
+            return {"transactions": self.pending}
+        if "mSettings" in views:
+            return {"scoringPeriodId": 5, "status": {"finalScoringPeriod": 17},
+                    "settings": {"rosterSettings": {"lineupSlotCounts": {str(k): v for k, v in SLOTS.items()}},
+                                 "acquisitionSettings": {"acquisitionBudget": 100, "minimumBid": 0}},
+                    "teams": [{"id": 13, "transactionCounter": {"acquisitionBudgetSpent": 45}}]}
+        if "mTransactions2" in views or "mRoster" in views:
+            return {"transactions": [], "teams": []}
+        raise waivers.ESPNError(f"not in this wire: {views}")
+
+    def my_team(self, teams):
+        return teams[0]
+
+    def roster_entries(self, team_id, week):
+        return self.roster
+
+    def pro_games(self, week):
+        return GAMES
+
+    def bye_weeks(self):
+        return {}
+
+    def free_agents(self, week, limit=75, ids=None):
+        self.asked.append(ids)
+        return [dict(p) for p in (self.extra if ids else self.pool) if not ids or p["id"] in ids]
+
+    def player_cards(self, ids, final_week):
+        return {}
+
+
+def test_gather_plans_around_pending_claims_and_caps_bids_by_faab_not_promised():
+    import contextlib, io, tempfile
+    from pathlib import Path
+    roster = roster_at_capacity()
+    claimed, useful = free_agent("WR", 14.0, season=238.0), free_agent("WR", 14.5, season=240.0)
+    pending = [{"id": "x", "teamId": 13, "type": "WAIVER", "status": "PENDING", "bidAmount": 50, "subOrder": 1,
+                "items": [{"type": "ADD", "playerId": claimed["id"]},
+                          {"type": "DROP", "playerId": roster["bench_rb"]["id"]}]},
+               {"id": "y", "teamId": 4, "type": "WAIVER", "status": "PENDING", "bidAmount": 9,
+                "items": [{"type": "ADD", "playerId": useful["id"]}]}]          # a rival's: not yours
+    wire = GatherWire(list(roster.values()), [useful], [claimed], pending)
+    saved = (waivers.parse_roster_entry, waivers.values.attach, waivers.keepers.load, waivers.snaps.load,
+             waivers.POOL_LOG)
+    def unavailable(*args):
+        raise RuntimeError("offline")
+    waivers.parse_roster_entry = lambda entry, week, season: entry
+    waivers.values.attach, waivers.keepers.load, waivers.snaps.load = (lambda *a: {}), unavailable, unavailable
+    waivers.POOL_LOG = Path(tempfile.mkdtemp()) / "pool.csv"
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            context = waivers.gather(wire)
+    finally:
+        (waivers.parse_roster_entry, waivers.values.attach, waivers.keepers.load, waivers.snaps.load,
+         waivers.POOL_LOG) = saved
+    assert wire.asked == [None, [claimed["id"]]], "the claimed player is fetched by id when he isn't in the pool"
+    assert context["committed"] == 50 and not context["claims_unread"]
+    judged, = context["claims"]
+    assert judged["id"] == claimed["id"] and judged["drop"]["id"] == roster["bench_rb"]["id"]
+    assert [c["id"] for c in context["candidates"]] == [useful["id"]]
+    assert context["candidates"][0]["bid"][1] <= 5, "$55 left, $50 of it promised: new bids are capped at $5"
+    assert judged["verdict"]["call"] == "lower", "$50 is over the range his own claim would get today"
+    assert roster["bench_rb"]["id"] not in [p["id"] for p in context["roster"]]
+    assert context["candidates"][0]["drop"]["id"] != roster["bench_rb"]["id"]
+
+
+def test_gather_carries_on_when_pending_claims_cannot_be_read():
+    import contextlib, io, tempfile
+    from pathlib import Path
+    roster = roster_at_capacity()
+    wire = GatherWire(list(roster.values()), [free_agent("WR", 14.5, season=240.0)], [], [])
+    wire.league = lambda *views, week=None, headers=None, _real=wire.league: (
+        (_ for _ in ()).throw(waivers.ESPNError("down")) if "mPendingTransactions" in views
+        else _real(*views, week=week, headers=headers))
+    saved = (waivers.parse_roster_entry, waivers.values.attach, waivers.keepers.load, waivers.snaps.load,
+             waivers.POOL_LOG)
+    def unavailable(*args):
+        raise RuntimeError("offline")
+    waivers.parse_roster_entry = lambda entry, week, season: entry
+    waivers.values.attach, waivers.keepers.load, waivers.snaps.load = (lambda *a: {}), unavailable, unavailable
+    waivers.POOL_LOG = Path(tempfile.mkdtemp()) / "pool.csv"
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            context = waivers.gather(wire)
+    finally:
+        (waivers.parse_roster_entry, waivers.values.attach, waivers.keepers.load, waivers.snaps.load,
+         waivers.POOL_LOG) = saved
+    assert context["claims_unread"] and context["claims"] == [] and context["committed"] == 0
+    assert len(context["candidates"]) == 1, "the report goes on as before"
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

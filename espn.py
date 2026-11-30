@@ -91,11 +91,14 @@ class ESPN:
             params["scoringPeriodId"] = week
         return self._get(f"{READ_BASE}/seasons/{self.season}/segments/0/leagues/{self.league_id}", params, headers)
 
-    def free_agents(self, week, limit=75):
-        """Unowned players, most widely rostered first. The filter is a header, not a parameter."""
+    def free_agents(self, week, limit=75, ids=None):
+        """Unowned players, most widely rostered first, or just those named in ids. The filter is a
+        header, not a parameter."""
         rules = {"players": {"filterStatus": {"value": ["FREEAGENT", "WAIVERS"]},
                              "limit": limit,
                              "sortPercOwned": {"sortPriority": 1, "sortAsc": False}}}
+        if ids:
+            rules["players"]["filterIds"] = {"value": list(ids)}
         data = self.league("kona_player_info", week=week, headers={"x-fantasy-filter": json.dumps(rules)})
         players = []
         for entry in data.get("players", []):
@@ -104,6 +107,8 @@ class ESPN:
             # Cleared waivers: anyone can add him on the spot for nothing. Otherwise he goes to the
             # highest bid at the next run. Unknown counts as on waivers, so a bid is still shown.
             player["free_now"] = entry.get("status") == "FREEAGENT"
+            stamp = entry.get("waiverProcessDate")   # when claims on him are run
+            player["clears"] = datetime.fromtimestamp(stamp / 1000) if stamp and not player["free_now"] else None
             players.append(player)
         return players
 
@@ -253,6 +258,21 @@ class ESPN:
             raise ESPNError(f"ESPN answered {result.get('status', 'with no status')}, not PENDING. Check your "
                             "roster and your pending claims in ESPN.")
         return result
+
+
+    def transaction(self, body):
+        """Send one transaction as it stands, for a shape not confirmed yet (claim_probe.py tries ESPN's
+        cancel and bid change with it). Your team only. Returns ESPN's answer; raises ESPNWriteRejected
+        on anything but 200."""
+        if self.my_team_id is None:
+            raise ESPNError("Ownership not confirmed yet; call my_team() before writing.")
+        if body.get("teamId") != self.my_team_id:
+            raise ESPNError(f"Refusing to write to team {body.get('teamId')}; these cookies own team {self.my_team_id}.")
+        url = f"{WRITE_BASE}/seasons/{self.season}/segments/0/leagues/{self.league_id}/transactions/"
+        resp = self.session.post(url, json=body, timeout=30)
+        if resp.status_code != 200:
+            raise ESPNWriteRejected(resp.status_code, *_rejection(resp))
+        return resp.json()
 
 
 def claim_body(team_id, week, add_id, drop_id=None, bid=0):

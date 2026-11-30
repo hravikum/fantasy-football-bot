@@ -228,11 +228,12 @@ def kicker_weeks(by_week, roster, kicker, dropped, horizon):
             for points, (_, games) in zip(by_week, horizon)]
 
 
-def score_pool(roster, pool, slot_counts, games, byes=None, week=0):
+def score_pool(roster, pool, slot_counts, games, byes=None, week=0, drops=None):
     """Every free agent ranked by what he adds over the next few weeks, after the drop he costs.
 
     The window counts byes on both sides: your players' byes open the holes he could fill,
-    and his own bye means he fills nothing that week.
+    and his own bye means he fills nothing that week. drops: {free agent id: the player to drop
+    for him, or None}, for a claim whose drop is already chosen (a pending claim's).
     """
     horizon = schedule_ahead(games, byes, week) if byes is not None else [(week, games)]
     bases = [lineup_value_and_holes(projected_for(roster, w, week), slot_counts, g) for w, g in horizon]
@@ -248,7 +249,10 @@ def score_pool(roster, pool, slot_counts, games, byes=None, week=0):
     for free_agent in pool:
         if free_agent["injury_status"] in CANT_PLAY:
             continue
-        dropped = None if spare_spot else drop_for(free_agent, roster, slot_counts, horizon, week, replacement)
+        if drops is not None and free_agent["id"] in drops:
+            dropped = drops[free_agent["id"]]
+        else:
+            dropped = None if spare_spot else drop_for(free_agent, roster, slot_counts, horizon, week, replacement)
         by_week = swap_value(roster, free_agent, dropped, slot_counts, horizon, week, bases)
         if free_agent["position"] == "K":
             by_week = kicker_weeks(by_week, roster, free_agent, dropped, horizon)
@@ -337,10 +341,12 @@ def drop_candidates(roster, target, slot_counts, horizon, this_week, replacement
     """Who you'd cut to make room: bench only, cheapest first, never someone covering a hole.
 
     A drop is offered only if it opens no new hole in any week of the look-ahead, so it
-    can't cost you your only kicker, or the receiver who covers a bye three weeks out.
+    can't cost you your only kicker, or the receiver who covers a bye three weeks out. A player
+    you have a pending claim on (planning_roster) isn't yours yet, so he is never a drop, here or
+    in drop_for.
     """
     replacement = replacement or {}
-    spare = sorted((p for p in roster if target[p["id"]] == BENCH),
+    spare = sorted((p for p in roster if target[p["id"]] == BENCH and not p.get("claim")),
                    key=lambda p: (surplus(p, replacement), season_pace(p)))
     holes = [sum(shortfalls(projected_for(roster, w, this_week), slot_counts, g).values()) for w, g in horizon]
     droppable = []
@@ -368,14 +374,15 @@ def drop_for(candidate, roster, slot_counts, horizon, this_week, replacement):
     for Jason Sanders (off in week 13) one row below Jason Myers for Cairo Santos.
     """
     if candidate["position"] in STREAM_ONLY:
-        same = sorted((p for p in roster if p["position"] == candidate["position"]),
+        same = sorted((p for p in roster if p["position"] == candidate["position"] and not p.get("claim")),
                       key=lambda p: (surplus(p, replacement), season_pace(p)))
         if same:
             return same[0]
     joined = roster + [candidate]
     placed, _ = plan(joined, slot_counts, horizon[0][1])
     holes = [sum(shortfalls(projected_for(joined, w, this_week), slot_counts, g).values()) for w, g in horizon]
-    spare = sorted((p for p in joined if p["id"] != candidate["id"] and placed[p["id"]] == BENCH),
+    spare = sorted((p for p in joined if p["id"] != candidate["id"] and placed[p["id"]] == BENCH
+                    and not p.get("claim")),
                    key=lambda p: (surplus(p, replacement), season_pace(p)))
     for person in spare:
         rest = [p for p in joined if p["id"] != person["id"]]
@@ -428,6 +435,132 @@ def bye_gaps(roster, slot_counts, horizon, this_week, pool=()):
                     f"{c['name']} ({PRO_TEAMS.get(c['pro_team'], '?')})" for c in cover)
             gaps.append(line)
     return gaps
+
+
+CLAIM_CALLS = ("keep", "raise", "lower", "cancel")   # on a claim already placed
+CLAIMS_UNREAD = "Your pending claims couldn't be read from ESPN today, so this report plans as if you had none."
+
+
+def planning_roster(roster, claims, claimed):
+    """Your roster as it will be if every pending claim goes through: each drop gone, each add on the bench.
+
+    claimed: {player id: the claimed player, from the pool}; each is marked with his claim. A claim that
+    loses shows up in the next morning's report, which plans from the roster as it is then. Planning as if
+    they lose would offer the same drop for another claim (ESPN fails the second once he's gone), fill one
+    hole twice, and price bids with FAAB already promised. It is also how Will Shipley was listed for a
+    bid three mornings running while a claim on him sat in ESPN (Nov 28-30).
+    """
+    joining = []
+    for claim in claims:
+        player = claimed.get(claim["player_id"])
+        if player is None:   # no longer a free agent, so the claim can't go through
+            print(f"(pending claim on player {claim['player_id']} skipped: ESPN no longer lists him as available)")
+            continue
+        player.update(claim=claim, slot=BENCH)
+        joining.append(player)
+    gone = {p["claim"]["drop_id"] for p in joining}
+    return [p for p in roster if p["id"] not in gone] + joining
+
+
+def judge_claims(planned, roster, slot_counts, games, byes, week):
+    """Each pending claim scored as if it were new: what he adds after his own drop, against your roster
+    with every other pending claim through. A player ruled out can't be scored, so he gets nothing."""
+    judged, by_id = [], {p["id"]: p for p in roster}
+    for player in (p for p in planned if p.get("claim")):
+        drop = by_id.get(player["claim"]["drop_id"])
+        base = [p for p in planned if p["id"] != player["id"]] + ([drop] if drop else [])
+        scored = score_pool(base, [player], slot_counts, games, byes, week, drops={player["id"]: drop})
+        judged.append(scored[0] if scored else dict(player, gain=0.0, ahead_gain=0.0, by_week=[], weeks_helped=0,
+                                                     season_gain=0, drop=drop, would_start=False))
+    return judged
+
+
+def worth_a_claim(candidate):
+    """Whether he would make today's list (shortlist_from): a gain worth a bid, a next man up, or a keeper."""
+    plain = dict(candidate, keeper_watch=None)
+    return not (held(plain) or bid_band(plain) == 3) or bool(candidate.get("role") or candidate.get("keeper_watch"))
+
+
+def claim_verdict(judged):
+    """The numbers' word on a pending claim, {"call", "bid", "why"}: cancel it if he'd no longer make the
+    list, raise or lower it to today's range, else keep it. The write-up can overrule it (attach_claim_calls).
+
+    Brian Thomas Jr. was the case for cancel: a $1 claim placed Sunday morning for one week's flex, still
+    pending on Monday with his game over, and due to run on Wednesday at the cost of Quentin Johnston.
+    """
+    bid, status = judged["claim"]["bid"], judged["injury_status"]
+    if status in CANT_PLAY:
+        return {"call": "cancel", "bid": None, "why": f"he is {CANT_PLAY_WORDS.get(status, status.lower())} now"}
+    if not worth_a_claim(judged):
+        if judged.get("locked") and judged.get("ahead_gain", 0) <= 0:
+            why = "his game this week has kicked off and he adds nothing after it"
+        elif held(dict(judged, keeper_watch=None)):
+            why = "a fill-in for a later week: claim one on that week's Tuesday"
+        else:
+            why = "he no longer adds to your lineup"
+        return {"call": "cancel", "bid": None, "why": why}
+    low, high = judged["bid"]
+    if bid < low:
+        return {"call": "raise", "bid": low, "why": f"${bid} is under today's range"}
+    if bid > high:
+        return {"call": "lower", "bid": high, "why": f"${bid} is over today's range"}
+    return {"call": "keep", "bid": None, "why": "in today's range"}
+
+
+def claim_odds(judged, past):
+    """(past claims of his kind his bid would have beaten, how many there were), or None until there are
+    MIN_CLAIMS. A tie goes to waiver order, so it isn't counted as beaten (winning_bid agrees)."""
+    prices = (past or {}).get(bids.kind_of(judged), ())
+    if len(prices) < MIN_CLAIMS:
+        return None
+    return sum(1 for price in prices if judged["claim"]["bid"] > price), len(prices)
+
+
+def _claim_said(judged):
+    """The call on a pending claim: the write-up's where it made one, else the numbers'."""
+    return judged.get("call") or judged["verdict"]
+
+
+def _claim_call(judged):
+    said = _claim_said(judged)
+    return f"{said['call']} to ${said['bid']}" if said["call"] in ("raise", "lower") else said["call"]
+
+
+def _when(moment):
+    return moment.strftime("%a %I:%M %p").replace(" 0", " ")
+
+
+def claim_lines(judged, context):
+    """(what you bid, on whom, for whom and when it runs; the call, why, and the numbers behind it)."""
+    claim, said, drop = judged["claim"], _claim_said(judged), judged.get("drop")
+    first = f"{judged['name']} ({judged['position']}, {PRO_TEAMS.get(judged['pro_team'], '?')}): ${claim['bid']}"
+    if drop:
+        first += f", dropping {drop['name']}"
+    if judged.get("clears"):
+        first += f"; runs {_when(judged['clears'])}"
+    second = _claim_call(judged) + (f": {said['why'].rstrip('.')}" if said.get("why") else "")
+    if worth_a_claim(judged) and judged["injury_status"] not in CANT_PLAY:
+        second += f". Range today {_bid(judged)}"
+        odds = claim_odds(judged, context.get("past_claims"))
+        if odds:
+            second += f"; ${claim['bid']} would have won {odds[0]} of {odds[1]} claims like it"
+    return first, second + "."
+
+
+def claims_note(context):
+    """What the pending claims tie up, and that the rest of the report counts them as won."""
+    left, committed = context["budget_left"], context.get("committed", 0)
+    return (f"${committed} of your ${left} FAAB is in these bids, so ${max(left - committed, 0)} is free to bid. "
+            "The rest of this report assumes each one goes through; a loss shows up the next morning. "
+            "Change or cancel a claim in ESPN.")
+
+
+def faab_line(context):
+    """Your FAAB, and how much of it pending claims have promised."""
+    line = f"${context['budget_left']} of ${context['budget']}"
+    if context.get("committed"):
+        line += f", ${context['committed']} of it in pending bids"
+    return line
 
 
 RETRY_WAITS = (3, 20)   # seconds before the second and third tries at a call to Claude
@@ -528,6 +661,10 @@ def ask_claude(brief):
         "in-demand line and say why. Every candidate comes with the drop that costs least; use it unless "
         "you have a reason to prefer another, and give that reason. Compare players only with numbers that appear in the data, never an "
         "estimate of one that doesn't. Say plainly what to skip and why. "
+        "my_pending_claims are bids the manager has already placed: never suggest claiming those players "
+        "again. Judge each one as it stands today: cancel a claim whose reason has gone (a one-week fill-in "
+        "whose game is over, a role the news says has ended), raise one whose bid is under "
+        "suggested_bid_today if he is still worth having, and otherwise keep it. "
         "Mention keeper value only when it genuinely changes the call. If you search, check the last few "
         "days for injury, role, or discipline news on these players (a snap share that jumped is often the "
         "first sign of a role change; null in the weekly list means he didn't play), and say when news takes effect: "
@@ -536,9 +673,10 @@ def ask_claude(brief):
         "say: the news you found, and the reason for any call that leaves a suggested bid or drop. Under 250 "
         "words, no preamble, no headings. Then end with your call on every candidate in available, as a JSON "
         "block fenced with ```json and nothing after it: "
-        '{"calls": [{"player": "<name exactly as in available>", "call": "add" (a free agent) or "bid" (on '
+        '{"calls": [{"player": "<name exactly as in the data>", "call": "add" (a free agent) or "bid" (on '
         'waivers) or "skip", "bid": <dollars, for a bid>, "drop": "<name, for an add or a bid>", '
-        '"why": "<under 15 words>"}]}'
+        '"why": "<under 15 words>"}]}. Add a row for each claim in my_pending_claims too, with "call": '
+        '"keep", "raise" or "lower" (with "bid": the new amount), or "cancel".'
     )
     body = {"model": MODEL, "max_tokens": MAX_TOKENS, "messages": [{"role": "user", "content": prompt}],
             "tools": [{"type": "web_search_20250305", "name": "web_search"}]}
@@ -615,7 +753,8 @@ def split_calls(text):
     block = found[-1]
     prose = "\n\n".join(part for part in (text[:block.start()].strip(), text[block.end():].strip()) if part)
     try:
-        return prose, {row["player"]: row for row in json.loads(block.group(1))["calls"] if row.get("call") in CALLS}
+        return prose, {row["player"]: row for row in json.loads(block.group(1))["calls"]
+                       if row.get("call") in CALLS + CLAIM_CALLS}
     except (ValueError, KeyError, TypeError, AttributeError):
         print("(the write-up's calls didn't parse; the table shows the numbers alone)")
         return prose, {}
@@ -637,7 +776,7 @@ def attach_calls(candidates, calls):
     folded = {name.casefold(): call for name, call in calls.items() if isinstance(name, str)}
     for candidate in candidates:
         said = calls.get(candidate["name"]) or folded.get(candidate["name"].casefold())
-        if not said:
+        if not said or said["call"] not in CALLS:   # a keep or cancel is for a pending claim
             continue
         call = "skip" if said["call"] == "skip" else "add" if candidate.get("free_now") else "bid"
         drop = said.get("drop")
@@ -645,6 +784,24 @@ def attach_calls(candidates, calls):
                              "bid": _dollars(said.get("bid"), candidate["bid"][0]) if call == "bid" else None,
                              "drop": drop if isinstance(drop, str) and drop.strip() and call != "skip" else None,
                              "why": str(said.get("why") or "").strip()}
+
+
+def attach_claim_calls(claims, calls):
+    """Put the write-up's keep, raise, lower or cancel on each pending claim it names, in place of the
+    numbers' own. A raise or lower with no amount takes the numbers' amount, or else the end of today's
+    range; one that doesn't move the bid that way is a keep."""
+    folded = {name.casefold(): call for name, call in calls.items() if isinstance(name, str)}
+    for judged in claims:
+        said = calls.get(judged["name"]) or folded.get(judged["name"].casefold())
+        if not said or said["call"] not in CLAIM_CALLS:
+            continue
+        call, bid, new = said["call"], judged["claim"]["bid"], None
+        if call in ("raise", "lower"):
+            fallback = judged["verdict"]["bid"] or judged["bid"][0 if call == "raise" else 1]
+            new = _dollars(said.get("bid"), fallback)
+            if (new <= bid) if call == "raise" else (new >= bid):
+                call, new = "keep", None
+        judged["call"] = {"call": call, "bid": new, "why": str(said.get("why") or "").strip()}
 
 
 def _call(candidate):
@@ -669,15 +826,21 @@ def _drop(candidate):
     return candidate["drop"]["name"] if candidate.get("drop") else None
 
 
-def headline(candidates):
-    """The subject line: the write-up's adds and bids when it made calls, else the table's count."""
+def headline(candidates, claims=()):
+    """The subject line: the write-up's adds and bids when it made calls, else the table's count, and
+    how many pending claims want changing."""
     said = [c["call"]["call"] for c in candidates if c.get("call")]
     if said:
         parts = [f"{said.count(call)} to {words}" for call, words in (("add", "add"), ("bid", "bid on"))
                  if said.count(call)]
-        return ", ".join(parts) or "nothing to add or bid on"
-    worth_it = [c for c in candidates if c["gain"] > 0 or c.get("role") or c.get("keeper_watch")]
-    return f"{len(worth_it)} worth a claim" if worth_it else "nothing worth a claim"
+        text = ", ".join(parts) or "nothing to add or bid on"
+    else:
+        worth_it = [c for c in candidates if c["gain"] > 0 or c.get("role") or c.get("keeper_watch")]
+        text = f"{len(worth_it)} worth a claim" if worth_it else "nothing worth a claim"
+    change = sum(1 for judged in claims if _claim_said(judged)["call"] != "keep")
+    if change:
+        text += f", {change} pending claim{'s' if change != 1 else ''} to change"
+    return text
 
 
 def faab_pace(context):
@@ -763,8 +926,7 @@ def record_line(context):
 
 def build_report(context):
     lines = [f"Waiver report — {datetime.now():%a %b %d}, week {context['week']}", ""]
-    lines.append(f"Your FAAB: ${context['budget_left']} of ${context['budget']}"
-                 f"   (minimum bid ${context['minimum_bid']})")
+    lines.append(f"Your FAAB: {faab_line(context)}   (minimum bid ${context['minimum_bid']})")
     if faab_pace(context):
         lines.append(f"  {faab_pace(context)}")
     if context["rivals"]:
@@ -779,6 +941,15 @@ def build_report(context):
         if record_line(context):
             lines.append(f"  {record_line(context)}")
     lines.append("")
+
+    if context.get("claims"):
+        lines.append("Your pending claims:")
+        for judged in context["claims"]:
+            first, second = claim_lines(judged, context)
+            lines += [f"  {first}"] + textwrap.wrap(second, 98, initial_indent="    ", subsequent_indent="    ")
+        lines += textwrap.wrap(claims_note(context), 98, initial_indent="  ", subsequent_indent="  ") + [""]
+    elif context.get("claims_unread"):
+        lines += [CLAIMS_UNREAD, ""]
 
     if context.get("holes_now"):
         lines += ["Lineup holes this week:"] + [f"  {hole}" for hole in context["holes_now"]] + [""]
@@ -892,6 +1063,22 @@ def _prose(text):
     return "".join(parts)
 
 
+def _claims_html(context):
+    """The pending claims as a box above the holes, or a line saying they couldn't be read."""
+    if context.get("claims_unread"):
+        return f'<p style="font-size:14px;color:#b45309;margin:18px 0">{html_escape.escape(CLAIMS_UNREAD)}</p>'
+    if not context.get("claims"):
+        return ""
+    items = "".join(f'<li style="margin:4px 0"><strong>{html_escape.escape(first)}</strong><br>'
+                    f'<span style="color:#4b5563">{html_escape.escape(second)}</span></li>'
+                    for first, second in (claim_lines(judged, context) for judged in context["claims"]))
+    return (f'<div style="background:#f5f3ff;border-left:3px solid #8b5cf6;padding:10px 14px;margin:18px 0">'
+            f'<div style="font-weight:600;font-size:14px">Your pending claims</div>'
+            f'<ul style="margin:6px 0 0;padding-left:18px;color:#374151;font-size:14px">{items}</ul>'
+            f'<div style="color:#6b7280;font-size:12px;margin-top:6px">{html_escape.escape(claims_note(context))}'
+            f'</div></div>')
+
+
 def build_html(context):
     """The report as HTML. The plain text version still goes out as the fallback."""
     call_column = any(c.get("call") for c in context["candidates"])
@@ -938,7 +1125,7 @@ def build_html(context):
                             f'color:#6b7280;border-bottom:1px solid #f1f1f3">{html_escape.escape(said["why"])}</td></tr>')
             index += 1
 
-    holes = ""
+    holes = _claims_html(context)
     if context.get("holes_now"):
         items = "".join(f'<li style="margin:2px 0">{html_escape.escape(hole)}</li>' for hole in context["holes_now"])
         holes += (f'<div style="background:#fef2f2;border-left:3px solid #ef4444;padding:10px 14px;margin:18px 0">'
@@ -969,8 +1156,9 @@ def build_html(context):
                   f'<ul style="margin:6px 0 0;padding-left:18px;color:#374151;font-size:14px">{items}</ul>'
                   f'<div style="color:#6b7280;font-size:12px;margin-top:6px">{KEEPER_NOTE}</div></div>')
 
-    summary = (f'FAAB <strong>${context["budget_left"]}</strong> of ${context["budget"]} '
-               f'&middot; minimum bid ${context["minimum_bid"]}')
+    summary = (f'FAAB <strong>${context["budget_left"]}</strong> of ${context["budget"]}'
+               + (f', ${context["committed"]} of it in pending bids' if context.get("committed") else "")
+               + f' &middot; minimum bid ${context["minimum_bid"]}')
     if context["rivals"]:
         summary += " &middot; rivals&rsquo; most: " + ", ".join(
             f"${amount}" for amount in sorted(context["rivals"], reverse=True)[:3])
@@ -1021,7 +1209,7 @@ def slack_layout(context, subject, report):
     """
     esc = slack.escape
     buttons = os.getenv("SLACK_BUTTONS") == "true"   # on once the Worker behind them is deployed
-    money = [f"FAAB ${context['budget_left']} of ${context['budget']}", f"minimum bid ${context['minimum_bid']}"]
+    money = [f"FAAB {faab_line(context)}", f"minimum bid ${context['minimum_bid']}"]
     if context["rivals"]:
         money.append("rivals with the most: " + ", ".join(f"${r}" for r in sorted(context["rivals"], reverse=True)[:3]))
     pace = faab_pace(context)
@@ -1031,6 +1219,17 @@ def slack_layout(context, subject, report):
             f"{RESULT_MARKS[kind]} {esc(text)}" for kind, text in context["results"])))
         if record_line(context):
             blocks.append(slack.context(esc(record_line(context))))
+    if context.get("claims"):
+        lines = []
+        for judged in context["claims"]:
+            first, second = claim_lines(judged, context)
+            call = _claim_call(judged)
+            name = judged["name"]
+            lines.append(f"• *{esc(name)}*{esc(first[len(name):])}\n   *{esc(call)}*{esc(second[len(call):])}")
+        blocks.append(slack.section("*Your pending claims*\n" + "\n".join(lines)))
+        blocks.append(slack.context(esc(claims_note(context))))
+    elif context.get("claims_unread"):
+        blocks.append(slack.section(f":warning: {esc(CLAIMS_UNREAD)}"))
 
     if context.get("holes_now"):
         blocks.append(slack.section("*Holes this week*\n" + "\n".join(f"• {esc(h)}" for h in context["holes_now"])))
@@ -1097,13 +1296,14 @@ BID_VALUE = 2000   # characters a Slack button can carry
 def bid_button(candidate, context):
     """What the Bid button carries to the Worker, which opens the bid form from it and keeps nothing
     itself: the player, his range, the write-up's call and why, the drop to suggest and the roster to
-    choose from (anyone whose game hasn't started, bench and IR first), FAAB left and the week. None
-    for a player who has cleared waivers: adding him happens at once, and that button comes later."""
+    choose from (anyone whose game hasn't started, bench and IR first; not a pending claim's drop,
+    already promised, nor its add, not yours yet), FAAB left and the week. None for a player who has
+    cleared waivers: adding him happens at once, and that button comes later."""
     if candidate.get("free_now"):
         return None
     said = candidate.get("call") or {}
     drop_name = _drop(candidate)
-    roster = sorted((p for p in context["roster"] if not p.get("locked")),
+    roster = sorted((p for p in context["roster"] if not p.get("locked") and not p.get("claim")),   # not yours yet
                     key=lambda p: (p["slot"] not in (BENCH, IR), p["name"]))
     value = {"p": candidate["id"], "n": candidate["name"],
              "t": f"{candidate['position']} · {PRO_TEAMS.get(candidate['pro_team'], '?')}",
@@ -1192,7 +1392,6 @@ def gather(espn, rate_shadow=False):
     games = espn.pro_games(week)
     byes = espn.bye_weeks()
     horizon = schedule_ahead(games, byes, week)
-    target, _ = plan(roster, slot_counts, games)
 
     acquisition = settings["acquisitionSettings"]
     budget = acquisition.get("acquisitionBudget", 0)
@@ -1207,6 +1406,20 @@ def gather(espn, rate_shadow=False):
     last = bids.last_night(every_bid, team["id"], datetime.now())
 
     pool = espn.free_agents(week, POOL_SIZE)
+    pending, claimed = [], {}
+    try:
+        pending = bids.pending(espn, team["id"])
+        wanted = {claim["player_id"] for claim in pending}
+        missing = sorted(wanted - {p["id"] for p in pool})
+        if missing:   # a claim on someone too little rostered to be in the pool
+            pool += espn.free_agents(week, len(missing), ids=missing)
+        claimed = {p["id"]: p for p in pool if p["id"] in wanted}
+    except Exception as problem:  # broad on purpose: the report goes on, saying it couldn't see them
+        print(f"(pending claims unavailable: {type(problem).__name__}: {problem}); report plans as if there were none")
+        pending, claimed = None, {}
+    planned = planning_roster(roster, pending or [], claimed)
+    rest = [p for p in pool if p["id"] not in claimed]
+    committed = sum(claim["bid"] for claim in pending or [] if claim["player_id"] in claimed)
     lock_started(pool, games, datetime.now())
     rival_backs, cards = [], {}
     try:
@@ -1235,7 +1448,8 @@ def gather(espn, rate_shadow=False):
         kept, drafted = keepers.kept_rounds(draft), keepers.drafted_rounds(draft)
         for group in (roster, pool):
             keepers.attach(group, values_by_id, kept, len(league["teams"]), drafted)
-        keeper_best, keeper_watch = keepers.watch(pool, roster)
+        keeper_best, keeper_watch = keepers.watch(rest, planned)
+        keepers.watch(list(claimed.values()), roster)   # a claim placed for a keeper is judged as one
     except Exception as problem:  # broad on purpose: a missing extra must not stop the report
         print(f"(keeper watch unavailable: {type(problem).__name__}: {problem}); report continues without it")
     team_weeks = roles.finished_weeks(week, byes, games, datetime.now())
@@ -1249,28 +1463,39 @@ def gather(espn, rate_shadow=False):
         past = bids.history(espn, every_bid, team["id"], cards)
     except Exception as problem:  # broad on purpose: a missing extra must not stop the report
         print(f"(claim prices unavailable: {type(problem).__name__}: {problem}); bids fall back to budget shares")
-    scored = score_pool(roster, pool, slot_counts, games, byes, week)
+    scored = score_pool(planned, rest, slot_counts, games, byes, week)
+    try:
+        judged = judge_claims(planned, roster, slot_counts, games, byes, week)
+    except Exception as problem:  # broad on purpose: a missing extra must not stop the report
+        print(f"(pending claims couldn't be judged: {type(problem).__name__}: {problem}); report lists none")
+        judged = []
     try:
         shares, snap_week = snaps.load(espn.season)
     except Exception as problem:  # broad on purpose: a missing extra must not stop the report
         print(f"(snap counts unavailable: {type(problem).__name__}); report continues without them")
         shares, snap_week = {}, 0
-    for candidate in scored:
+    for candidate in scored + judged:
         candidate["snaps"] = snaps.summary(shares.get(candidate["id"]), snap_week)
     shortlist = shortlist_from(scored)
+    free_to_bid = max(budget_left - committed, 0)
     for candidate in shortlist:
-        candidate["bid"] = suggest_bid(candidate, budget_left, acquisition.get("minimumBid", 0), past)
-    log_pool(week, pool, scored)
+        candidate["bid"] = suggest_bid(candidate, free_to_bid, acquisition.get("minimumBid", 0), past)
+    for candidate in judged:   # what his claim would be priced at today, with its own bid back in the pot
+        candidate["bid"] = suggest_bid(candidate, free_to_bid + candidate["claim"]["bid"],
+                                       acquisition.get("minimumBid", 0), past)
+        candidate["verdict"] = claim_verdict(candidate)
+    log_pool(week, pool, scored + judged)
     if rate_shadow:
         import shadow   # here rather than at the top: shadow imports this module
         try:
-            print(shadow.record(espn, league, team["id"], roster, pool, cards, slot_counts, games, byes, week,
+            print(shadow.record(espn, league, team["id"], planned, rest, cards, slot_counts, games, byes, week,
                                 scored, shortlist))
         except Exception as problem:  # broad on purpose: a shadow must not stop the report
             print(f"(rate shadow failed: {type(problem).__name__}: {problem}); report continues without it")
     runs = waiver_runs(claim["processed"] for claim in claims if claim["processed"])
 
     final_week = (league.get("status") or {}).get("finalScoringPeriod") or 0
+    planned_target, _ = plan(planned, slot_counts, games)
     return {
         "week": week, "budget": budget, "budget_left": budget_left,
         "weeks_left": max(final_week - week + 1, 0),   # 0 when ESPN doesn't say when the season ends
@@ -1278,11 +1503,12 @@ def gather(espn, rate_shadow=False):
         "last_runs": runs, "past_claims": past,
         "results": results, "record": bids.season_record(every_bid, team["id"]),
         "keeper_best": keeper_best, "keeper_watch": keeper_watch,
-        "holes_now": holes_now(roster, slot_counts, games, week),
-        "gaps": bye_gaps(roster, slot_counts, horizon, week, scored),
+        "claims": judged, "claims_unread": pending is None, "committed": committed,
+        "holes_now": holes_now(planned, slot_counts, games, week),
+        "gaps": bye_gaps(planned, slot_counts, horizon, week, scored),
         "candidates": shortlist,
-        "drops": drop_candidates(roster, target, slot_counts, horizon, week, replacement_level(scored)),
-        "roster": roster, "target": target,
+        "drops": drop_candidates(planned, planned_target, slot_counts, horizon, week, replacement_level(scored)),
+        "roster": planned, "target": planned_target,   # every pending claim through (planning_roster)
     }
 
 
@@ -1301,6 +1527,7 @@ def brief_for_claude(context):
     return {
         "week": context["week"],
         "faab_left": context["budget_left"],
+        "faab_in_my_pending_claims": context.get("committed", 0),
         "faab_pace": faab_pace(context),
         "faab_of_rivals": sorted(context["rivals"], reverse=True),
         "lineup_holes_this_week": context.get("holes_now", []),
@@ -1343,7 +1570,35 @@ def brief_for_claude(context):
                             "FAAB left at the end of the season buys nothing."),
         "note_on_drops": ("Each candidate already has the drop that costs least, measured against the "
                           "best free agent at that player's own position. Use it unless you can say why not."),
+        "my_pending_claims": [_claim_brief(j, context) for j in context.get("claims") or []],
+        "note_on_pending_claims": (
+            CLAIMS_UNREAD if context.get("claims_unread") else
+            "my_pending_claims are bids already placed, waiting for their waiver run. Everything else here "
+            "assumes each one goes through: the player is on my_bench and his drop is gone. faab_left is what "
+            "ESPN shows; faab_in_my_pending_claims of it is promised to those bids, and suggested bids are "
+            "capped by what is left after them. Each pending claim is scored as if it were placed today, "
+            "after its own drop, and numbers_say is the call that gives."),
     }
+
+
+def _claim_brief(judged, context):
+    """One pending claim as the write-up sees it: what was bid, and the same numbers a new claim gets."""
+    claim, odds = judged["claim"], claim_odds(judged, context.get("past_claims"))
+    return {"name": judged["name"], "position": judged["position"], "my_bid": claim["bid"],
+            "drop": judged["drop"]["name"] if judged.get("drop") else None,
+            "runs": _when(judged["clears"]) if judged.get("clears") else None,
+            "injury_status": judged["injury_status"],
+            "his_game_this_week_has_started": bool(judged.get("locked")),
+            "week_projection": judged["projection"], "level_per_game": _per_game(judged),
+            "lineup_gain_this_week": judged["gain"],
+            f"lineup_gain_next_{LOOKAHEAD + 1}_weeks_byes_included": judged.get("ahead_gain"),
+            "lineup_gain_rest_of_season": judged["season_gain"],
+            "snap_share_pct_by_week": (judged.get("snaps") or {}).get("by_week"),
+            "next_man_up": roles.describe(judged) if judged.get("role") else None,
+            "helps_only_this_week": this_week_only(judged),
+            "suggested_bid_today": list(judged["bid"]) if worth_a_claim(judged) else None,
+            "my_bid_would_have_won": f"{odds[0]} of {odds[1]} past claims like it" if odds else None,
+            "numbers_say": _claim_call(dict(judged, call=None)) + f": {judged['verdict']['why']}"}
 
 
 def main(email, rate_shadow=False):
@@ -1351,12 +1606,13 @@ def main(email, rate_shadow=False):
     context = gather(espn, rate_shadow)
     context["advice"], calls = split_calls(ask_claude(brief_for_claude(context)))
     attach_calls(context["candidates"], calls)
+    attach_claim_calls(context.get("claims") or [], calls)
     # With a key set, a missing write-up is a failure worth seeing in the email, not just in the log.
     context["advice_failed"] = context["advice"] is None and bool(os.getenv("ANTHROPIC_API_KEY"))
     report = build_report(context)
     print(report)
     if email:
-        subject = f"Waivers week {context['week']}: {headline(context['candidates'])}"
+        subject = f"Waivers week {context['week']}: {headline(context['candidates'], context.get('claims') or ())}"
         blocks, thread = slack_layout(context, subject, report)
         mailer.send(subject, report, build_html(context), blocks=blocks, thread=thread)
     if rate_shadow and email:

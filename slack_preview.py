@@ -28,7 +28,7 @@ from espn import BENCH, ESPN, parse_roster_entry
 from test_lineup import GAMES, SLOTS, full_roster, player
 from test_trades import BEFORE_IT_EXPIRES, PROPOSAL, run
 
-CLE, NYG, NYJ, WSH, LAC = 5, 19, 20, 28, 24
+CLE, NYG, NYJ, WSH, LAC, PHI, JAX = 5, 19, 20, 28, 24, 21, 30
 
 
 def fa(name, position, team, owned, change, wk, level, gain, ahead, season, bid, call=None, drop=None, weeks=1):
@@ -61,7 +61,17 @@ def waiver_report():
         fa("J.J. McCarthy", "QB", NYG, 25, -0.1, 16.5, 9.9, 2.4, 2.4, 0, (3, 5),
            {"call": "skip", "bid": None, "drop": None, "why": "One streaming QB is enough"}),
     ]
+    shipley = fa("Will Shipley", "RB", PHI, 3, 0.0, 4.2, 1.5, 0.0, 0.0, 0, (8, 18), drop="Emari Demercado", weeks=0)
+    shipley.update(drop={"name": "Emari Demercado"}, clears=datetime(2026, 12, 2, 3), claim={"bid": 1},
+                   role={"lead": "Saquon Barkley", "lead_touches": 5, "lead_usual": 15, "lead_status": "ACTIVE",
+                         "week": 12, "touches": 11, "usual": 1},
+                   call={"call": "raise", "bid": 12, "why": "Barkley's stinger recurs; Shipley is the only backup back"})
+    thomas = fa("Brian Thomas Jr.", "WR", JAX, 38, 2.8, 10.2, 5.5, 0.0, 0.0, 0, (0, 1), weeks=0)
+    thomas.update(drop={"name": "Quentin Johnston"}, clears=datetime(2026, 12, 2, 3), claim={"bid": 1}, locked=True)
+    for judged in (shipley, thomas):
+        judged["verdict"] = waivers.claim_verdict(judged)
     context = {"week": 12, "budget": 100, "budget_left": 55, "minimum_bid": 0, "rivals": [100, 95, 83, 60, 41],
+               "claims": [shipley, thomas], "committed": 2,
                "weeks_left": 6, "last_runs": [datetime(2026, 11, 18, 3, 33), datetime(2026, 11, 19, 3, 42),
                                              datetime(2026, 11, 20, 3, 24)],
                "holes_now": [], "gaps": ["week 13: D/ST short by 1 — available and playing that week: Eagles D/ST "
@@ -74,7 +84,7 @@ def waiver_report():
                "record": (11, 17),
                "past_claims": {bids.IN_DEMAND: [8] * 12 + [18] * 6 + [31] * 5, bids.OTHER: [2] * 40 + [5] * 20 + [12] * 14,
                                bids.STREAMED: [1] * 33 + [4] * 20 + [7] * 13}}
-    subject = f"Waivers week 12: {waivers.headline(candidates)}"
+    subject = f"Waivers week 12: {waivers.headline(candidates, context['claims'])}"
     report = waivers.build_report(context)
     blocks, thread = waivers.slack_layout(context, subject, report)
     return subject, blocks, thread

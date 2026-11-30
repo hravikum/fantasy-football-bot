@@ -65,7 +65,8 @@ bash seed_state.sh                  copy this Mac's logs and trade-watch memory 
 .venv/bin/python3 timers.py          set up the cron-job.org timers that start the GitHub runs
 python3 role_probe.py               every next man up right now, and how deep the free-agent list goes, read-only
 python3 slack_preview.py [--post]   the Slack layouts from sample data, checked (and posted, headed Preview)
-python3 claim_probe.py              try one $0 waiver claim for you to cancel in ESPN: read the file first
+python3 claim_probe.py              try one $0 waiver claim for you to cancel in ESPN, and ESPN's bid change and
+                                    cancel on it: read the file first
 python3 test_lineup.py              optimizer and IR tests
 python3 test_waivers.py             waiver scoring tests
 python3 test_timers.py              cron-job.org timer tests
@@ -226,6 +227,14 @@ where you type the amount ($0 and up) and pick who to drop. Submitting starts th
 drop is still yours and his game hasn't started, the bid is within your FAAB), places the claim and
 answers in the report's thread, usually within a minute. Change or cancel a claim in ESPN until waivers
 run. A player who has cleared waivers has no button yet: add him in ESPN.
+
+The reply to a bid also says how much of your FAAB all your pending claims now promise, and warns when they
+add up to more than you have or two of them drop the same player. Each morning the waiver report reads your
+pending claims from ESPN (those placed there count too) and lists them first, each with a call: keep it,
+raise or lower it to today's range, or cancel it when he no longer helps (a one-week fill-in whose game is
+over). The rest of the report assumes every one goes through: the player is yours, his drop is gone and
+his bid is spent, so nobody is listed twice, no drop is offered twice, and new bids are capped by the FAAB
+left after them. A claim that loses shows up in the next morning's report, which plans from then.
 
 Slack can only send a tap to a web address that answers within three seconds, and the bot's runs come
 and go, so a small Cloudflare Worker (`slack-worker/worker.js`, on Cloudflare's free plan) receives the

@@ -4,7 +4,9 @@ The Cloudflare Worker (slack-worker/worker.js) starts this on GitHub with what y
 CLAIM_ARGS: {"player", "name", "bid", "drop", "drop_name", "ts"}, ts being the report's message. Hours
 may have passed since the report, so it checks again on ESPN first: he is still on waivers (one who has
 cleared would be added at once, and the Add button comes later), you have no claim on him already, the
-drop is still yours with his game still to come, and the bid is within the FAAB you have left.
+drop is still yours with his game still to come, and the bid is within the FAAB you have left. Once it
+is placed, the reply also says how much of your FAAB all your pending claims promise, and warns when they
+add up to more than you have or two of them drop the same player (ESPN would fail all but the first).
 
     python3 claim.py           checks and says what it would send, sends nothing
     python3 claim.py --live    places the claim (hosted_run.sh adds --live when BOT_LIVE is true)
@@ -17,36 +19,27 @@ import sys
 
 import requests
 
+import bids
 import slack
 from espn import ESPN, ESPNError, ESPNWriteRejected, parse_roster_entry
 
 
+def _available(espn, week, player_ids):
+    """{player id: ("WAIVERS" or "FREEAGENT", his name)} for those of them not on a roster."""
+    rules = {"players": {"filterStatus": {"value": ["FREEAGENT", "WAIVERS"]}, "filterIds": {"value": list(player_ids)}}}
+    data = espn.league("kona_player_info", week=week, headers={"x-fantasy-filter": json.dumps(rules)})
+    return {(entry.get("player") or {}).get("id"): (entry.get("status"), (entry.get("player") or {}).get("fullName"))
+            for entry in data.get("players", []) if (entry.get("player") or {}).get("id") in player_ids}
+
+
 def availability(espn, week, player_id):
     """"WAIVERS", "FREEAGENT", or None once he is on a roster."""
-    rules = {"players": {"filterStatus": {"value": ["FREEAGENT", "WAIVERS"]}, "filterIds": {"value": [player_id]}}}
-    data = espn.league("kona_player_info", week=week, headers={"x-fantasy-filter": json.dumps(rules)})
-    return next((entry.get("status") for entry in data.get("players", [])
-                 if (entry.get("player") or {}).get("id") == player_id), None)
-
-
-def _transactions(data):
-    """Every transaction anywhere in an ESPN answer."""
-    if isinstance(data, dict):
-        if "items" in data and "status" in data:
-            yield data
-        for value in data.values():
-            yield from _transactions(value)
-    elif isinstance(data, list):
-        for value in data:
-            yield from _transactions(value)
+    return (_available(espn, week, [player_id]).get(player_id) or (None,))[0]
 
 
 def pending_bid(espn, team_id, player_id):
-    """Your pending claim on him, if you have one. A claim cancelled in ESPN leaves this view, though
-    it still reads PENDING in mTransactions2 (claim_probe.py, Nov 26)."""
-    return next((t for t in _transactions(espn.league("mPendingTransactions"))
-                 if t.get("teamId") == team_id and t.get("type") == "WAIVER" and t.get("status") == "PENDING"
-                 and any(i.get("type") == "ADD" and i.get("playerId") == player_id for i in t["items"])), None)
+    """Your pending claim on him, if you have one (bids.pending)."""
+    return next((c for c in bids.pending(espn, team_id) if c["player_id"] == player_id), None)
 
 
 def faab_left(league, team):
@@ -63,7 +56,7 @@ def problem_with(espn, league, team, week, player, bid, drop):
         return "he has cleared waivers, so a claim would add him at once. Add him in ESPN (the Add button comes later)."
     already = pending_bid(espn, team["id"], player)
     if already:
-        return f"you already have a ${already.get('bidAmount', '?')} claim on him. Change or cancel it in ESPN."
+        return f"you already have a ${already['bid']} claim on him. Change or cancel it in ESPN."
     if drop is not None:
         roster = {p["id"]: p for p in (parse_roster_entry(e, week, espn.season) for e in espn.roster_entries(team["id"], week))}
         if drop not in roster:
@@ -74,6 +67,35 @@ def problem_with(espn, league, team, week, player, bid, drop):
     if not 0 <= bid <= left:
         return f"${bid} is more than the ${left} of FAAB you have left."
     return None
+
+
+def pending_note(espn, league, team, week, claims, names=None):
+    """Where your pending claims stand once this one is in: what they promise of your FAAB, and two that
+    would clash. claims: bids.pending's list. names: {player id: name} already known."""
+    names = dict(names or {})
+    unknown = sorted({pid for c in claims for pid in (c["player_id"], c["drop_id"]) if pid and pid not in names})
+    if unknown:
+        names.update({pid: name for pid, (_, name) in _available(espn, week, unknown).items() if name})
+        names.update({p["id"]: p["name"] for p in (parse_roster_entry(e, week, espn.season)
+                                                  for e in espn.roster_entries(team["id"], week)) if p["id"] in unknown})
+    name = lambda pid: slack.escape(names.get(pid) or f"player {pid}")
+    left, committed = faab_left(league, team), sum(c["bid"] for c in claims)
+    lines = []
+    if len(claims) > 1:
+        lines.append("Your pending claims: " + "; ".join(
+            f"${c['bid']} on {name(c['player_id'])}" + (f" (dropping {name(c['drop_id'])})" if c["drop_id"] else "")
+            for c in claims) + ".")
+    lines.append(f"${committed} of your ${left} FAAB is in pending bids, so ${max(left - committed, 0)} is free to bid.")
+    if committed > left:
+        lines.append(f":warning: Together they come to more than the ${left} you have: if they all win, the last "
+                     "to run fails.")
+    for drop in sorted({c["drop_id"] for c in claims if c["drop_id"]}):
+        sharing = [c for c in claims if c["drop_id"] == drop]
+        if len(sharing) > 1:
+            lines.append(f":warning: {name(drop)} is the drop on your claims on "
+                         + " and ".join(name(c["player_id"]) for c in sharing)
+                         + ": whichever ESPN runs first takes him, and the others fail.")
+    return "\n".join(lines)
 
 
 def report(text, ts):
@@ -114,9 +136,15 @@ def main(live, args):
         return 0 if report(f":warning: ESPN refused the bid {what}: {rejection}", ts) else 1
     except requests.exceptions.RequestException as error:
         print(f"(connection problem while writing: {type(error).__name__}; reading your pending claims)")
-    if pending_bid(espn, team["id"], player):
+    claims = bids.pending(espn, team["id"])
+    if any(c["player_id"] == player for c in claims):
         text = (f":white_check_mark: Bid {what} placed. It goes through at the next waiver run unless someone "
                 "outbids you; change or cancel it in ESPN until then.")
+        try:
+            known = {player: args.get("name"), drop: args.get("drop_name")}
+            text += "\n" + pending_note(espn, league, team, week, claims, {k: v for k, v in known.items() if k and v})
+        except Exception as problem:  # broad on purpose: the claim is placed; the note is an extra
+            print(f"(pending-claims note unavailable: {type(problem).__name__}: {problem})")
     else:
         text = f":warning: Bid {what}: it isn't in your pending claims. Check ESPN before trying again."
     return 0 if report(text, ts) else 1
