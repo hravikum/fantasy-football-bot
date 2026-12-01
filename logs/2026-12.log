@@ -1,0 +1,141 @@
+--- 2026-12-01 06:07:13 waivers.py --email --rate-shadow ---
+(rate shadow: 248 backs and receivers rated, expected points through week 12; 161 free agents logged; the top 8 by points agree on 6)
+Waiver report — Tue Dec 01, week 13
+
+Your FAAB: $55 of $100, $8 of it in pending bids   (minimum bid $0)
+  $11 a week for the 5 weeks of waivers left, this one included; $4 a week spent so far
+Rivals with the most FAAB: $100, $95, $83
+Claims processed: Wed 3:12 AM, Thu 3:52 AM, Sat 3:11 AM
+
+Your pending claims:
+  Will Shipley (RB, PHI): $8; runs Wed 3:00 AM
+    raise to $18: Recurring stinger, imaging pending, he's the hottest handcuff add this week.
+    Range today $8-18; $8 would have won 12 of 23 claims like it.
+  $8 of your $55 FAAB is in these bids, so $47 is free to bid. The rest of this report assumes
+  each one goes through; a loss shows up the next morning. Change or cancel a claim in ESPN.
+
+Lineup holes this week:
+  week 13: K short by 1 — Jason Sanders (NYJ, bye)
+
+PLAYER               POS   TEAM    OWN%    +/-   SNAP%    WK LEVEL   NOW   5WK  SEASON  BID     CALL      DROP FOR HIM
+Eagles D/ST          D/ST  PHI      26%   +0.0       -   7.5     -  +3.6  +8.9     +23  $1-4    bid $4    Chargers D/ST
+    Better rest-of-season gain (23) than Chargers or Chiefs
+Chiefs D/ST          D/ST  KC       65%   -0.0       -   4.8     -  +0.9  +5.7     +20  $1-4    skip      -
+    Worse rest-of-season gain than Eagles D/ST
+
+This week only: fills a hole or streams one game, adds nothing after:
+Jake Bates           K     DET      53%   +0.0     0→0  10.3     - +10.3 +10.3      +0  $1-4    bid $3    Jason Sanders
+    Fills this week's K hole; Bates hot streak, cheap stream
+Chase McLaughlin     K     TB       34%   -0.1   0→out  10.0     - +10.0 +10.0      +0  $1-4    skip      -
+    Redundant with Bates claim for same K hole
+Sam Darnold          QB    SEA      19%   +0.0 out→100  17.9  13.4  +2.6  +2.6      +0  $2-5    skip      -
+    Tiny lineup gain; Bryce Young already covers backup QB
+Joe Milton           QB    PHI       5%   +0.1 100→100  16.1  10.8  +0.8  +0.8      +0  $2-5    skip      -
+    Minimal gain; no QB need with Young on bench
+AJ Barner            TE    SEA      11%   +0.0 out→100   8.0     -  +0.1  +0.1      +0  $2-5    skip      -
+    Only 0.1 lineup gain; Fannin starts at TE
+
+What it has taken to win a claim in this league (bids.py):
+  Backs and receivers after a breakout game, and next men up (23 claims): $8 won half, $18 won three
+    in four, $31 won nine in ten
+  Everyone else at quarterback, back, receiver and tight end (76 claims): $2 won half, $5 won three
+    in four, $12 won nine in ten
+  Kickers and defenses (67 claims): $1 won half, $4 won three in four, $7 won nine in ten
+  For a player who would start for you, the range runs from the bid that won three in four to the
+    one that won nine in ten; for a stash, from half to three in four.
+
+------------------------------------------------------------
+
+**Shipley (pending):** Raise to $18. Barkley's stinger is now a real injury story—imaging pending, his third stinger of the season, with "no word on his status yet" and a projected return of "Week 13-14 pending imaging." Multiple outlets flag Shipley as the lead back if Barkley sits, calling him "an easy add while we wait for an update" — this is this week's most in-demand handcuff, so pay up from the $8 floor (half-won) toward the $18 three-in-four line rather than risk losing him for $8.
+
+**Kicker (fills this week's K hole):** Jake Bates over McLaughlin — Bates has scored 7+ points in 10 of 11 games and projects well again vs. Atlanta. Bid $3, drop Sanders. Skip McLaughlin, same slot, redundant, and skip carrying two kickers.
+
+**Eagles D/ST:** Season-long upgrade over Chargers (rest-of-season gain 23 vs. Chiefs' 20, with a stronger 5-week outlook too). Bid $4, drop Chargers D/ST. Skip Chiefs D/ST, strictly worse on the same numbers.
+
+**Skip:** Sam Darnold and Joe Milton — tiny lineup gains (2.6/0.8) and you already carry Bryce Young (16.1/g) as backup QB; no hole to fill. AJ Barner — steady snaps but 0.1 lineup gain, no role change in the data, Fannin's your TE.
+
+Budget: $8 pending (now $18) + $3 + $4 = $25 committed, well inside pace ($11/wk × 5 = $55) with plenty left for later-week holes.
+
+Sources:
+- 2026 Week 13 NFL Fantasy Football Injury Report
+  https://www.fantasypoints.com/nfl/articles/2026/week-13-nfl-fantasy-football-injury-report
+- Top Fantasy Football Waiver Wire Targets For Week 13
+  https://blitzsportsmedia.com/fantasy-football-waiver-wire-wk13-26/
+
+WK is ESPN's projection for this week. LEVEL is what he scores a game on this season's
+evidence (values.py), and it is what the weeks after this one are valued at. A dash means
+ESPN's season projection is used as it is: tight ends, kickers and defenses.
+
+Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
+Shadow comparison, week 13, from the run at 2026-12-01 06:07:18.
+
+Four ways to rank the same free agents. All four count what a player adds to your lineup
+this week and the next 4, after the drop he forces, as the report does.
+  Level: later weeks valued as the report values them now (values.py).
+  Rate: a back's or receiver's scoring split into his work (expected points from his carries
+  and targets) and what he makes of it, trusting the work more (rates.py). It values this week
+  too, in place of ESPN's projection, except where ESPN has him at zero.
+  Wins: each week's points turned into wins, your matchup plus the median game, so a point
+  counts most in a close week (wins.py).
+Quarterbacks and tight ends are valued the same in every list, so this compares backs and
+receivers only. Expected points are in through week 12. Nothing here changes the report
+or its bids.
+
+TODAY'S TOP 8 BACKS AND RECEIVERS. Place in each list among backs and receivers; ties on
+points or wins added go to the list's own points a game:
+  PLAYER                  POS  OWN%  LEVEL  RATE     PTS/LEVEL    PTS/RATE  WINS/LEVEL   WINS/RATE
+  J.K. Dobbins            RB     53    6.7   6.3             1           1           1           1
+  Jerry Jeudy             WR      8    6.2   6.0             2           3           2           3
+  Tre' Harris             WR      3    5.7   6.2             3           2           3           2
+  Emanuel Wilson          RB     14    5.4  idle             4           7           4           7
+  Marvin Harrison Jr.     WR     47    4.0   5.5            16           4          16           4
+  Chris Godwin Jr.        WR     36    5.3   4.6             5          12           5          12
+  Elic Ayomanor           WR     11    4.7   5.5            10           5          10           5
+  Ted Hurst III           WR      3    5.2   5.4             6           6           6           6
+  Rashod Bateman          WR      7    5.2   5.2             7           8           7           8
+  Brian Thomas Jr.        WR     43    5.0   4.5             8          16           8          16
+  RATE "idle": no game in his team's last 2; the rate's lists value him at his level.
+
+The report's list and the rate's list share 6 of their top 8.
+
+HIDDEN VALUE: backs and receivers who have played in one of their team's last 2 games,
+whose rate is at least 5 a game, beats your worst healthy bench player at the position
+(BENCH), and is 2+ a game over ESPN's season projection a game. ESPN never revises that
+number; ESPN WK is this week's projection, which does move, and is 0 for a player on bye or not
+expected to play.
+  PLAYER                  POS  OWN%  ESPN ESPN WK  LEVEL  RATE  BENCH  WORK LAST 2/SEASON  PTS/RATE
+  Marvin Harrison Jr.     WR     47   0.0     6.0    4.0   5.5    5.0           5.1 / 5.7         4
+  Elic Ayomanor           WR     11   1.8     5.9    4.7   5.5    5.0           4.9 / 5.6         5
+  Work is expected points a game from his carries and targets; last 2 above season is a role growing.
+
+  How the flags have done: 7 flagged so far (once a week per player), 3 have played since.
+  Over the next 4 weeks: ESPN said 0.7 a game, the rate 6.0, they scored 7.8.
+  2 of 3 scored 2+ a game over ESPN's number.
+
+WHERE THE RATE AND THE LEVEL DISAGREE MOST (points a game):
+  PLAYER                  POS  LEVEL  RATE   = work and beyond
+  Savion Williams         WR     2.4   4.2   = 4.0 + 0.2
+  Michael Pittman Jr.     WR     0.9   2.6   = 2.8 - 0.1
+  Audric Estime           RB     2.8   4.5   = 4.5 + 0.0
+  Andrei Iosivas          WR     0.8   2.5   = 2.4 + 0.1
+  Marvin Harrison Jr.     WR     4.0   5.5   = 4.9 + 0.6
+  Max Hurleman            WR     1.1   2.6   = 2.1 + 0.5
+  Work is expected points a game from his carries and targets; beyond is what he has scored
+  over that, held near the position's average because it rarely repeats.
+
+SCORECARD: what each list's top 5 have scored a game since, in games that kicked off after
+the pick, over its week and the next 3 (games played; a player picked on several days of
+a week counts once):
+  points, level (the report)          2.1 a game from   8 picks
+  points, rate                        5.1 a game from   7 picks
+  wins, level                         2.1 a game from   8 picks
+  wins, rate                          5.1 a game from   7 picks
+  Where they picked differently, rate against level, by points:
+    only points, rate                 7.9 a game from   4 picks
+    only points, level (the report)   2.5 a game from   5 picks
+  Where they picked differently, wins against points, with the rate:
+    only wins, rate                   nothing played yet
+    only points, rate                 nothing played yet
+  A handful of picks says little; read this once each side has a few dozen.
+exit 0
+
