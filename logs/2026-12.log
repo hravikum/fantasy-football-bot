@@ -144,3 +144,9 @@ exit 0
 $12 of your $55 FAAB is in pending bids, so $43 is free to bid.
 exit 0
 
+--- 2026-12-01 06:29:24 claim.py --live ---
+:white_check_mark: Bid $1 on *Eagles D/ST*, dropping *Chargers D/ST* placed. It goes through at the next waiver run unless someone outbids you; change or cancel it below or in ESPN until then.
+Your pending claims: $12 on Will Shipley; $1 on Eagles D/ST (dropping Chargers D/ST).
+$13 of your $55 FAAB is in pending bids, so $42 is free to bid.
+exit 0
+
