@@ -139,3 +139,8 @@ a week counts once):
   A handful of picks says little; read this once each side has a few dozen.
 exit 0
 
+--- 2026-12-01 06:29:08 claim.py --live ---
+:white_check_mark: Your claim on *Will Shipley* is now $12 (was $8). It keeps its place in your claims.
+$12 of your $55 FAAB is in pending bids, so $43 is free to bid.
+exit 0
+
