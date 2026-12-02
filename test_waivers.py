@@ -135,7 +135,7 @@ def test_held_kickers_leave_their_places_to_players_you_can_use():
     roster = list(full_roster(k=dict(player("K", 17, 8.0), pro_team=2),
                               dst=dict(player("D/ST", 16, 7.0), pro_team=2)).values())
     pool = [free_agent("K", 9.0), free_agent("K", 8.5), free_agent("D/ST", 6.5), free_agent("D/ST", 6.0)] \
-        + [free_agent("WR", 10.5 + n / 2) for n in range(2)] + [free_agent("RB", 10.5 + n / 2) for n in range(2)]
+        + [free_agent("WR", 10.7 + n / 10) for n in range(2)] + [free_agent("RB", 10.7 + n / 10) for n in range(2)]
     scored = waivers.score_pool(roster, pool, SLOTS, GAMES, byes={2: {6}}, week=5)   # both idle in week 6
     assert [c["position"] for c in scored[:4]] == ["K", "K", "D/ST", "D/ST"], "they used to lead the list"
     assert sorted(c["position"] for c in waivers.shortlist_from(scored)) == ["RB", "RB", "WR", "WR"]
@@ -199,7 +199,8 @@ def test_claude_is_told_to_wait_for_the_week_and_not_to_carry_two_kickers():
     assert "A hole in a later week is not a claim today" in prompt
     assert "never drop another position to carry two" in prompt
     assert "early on Wednesday" in prompt and "Waivers process daily" not in prompt
-    assert "should be added today" in prompt
+    assert "should be added today" not in prompt, "Dec 2: read as 'add every free agent'"
+    assert "not whether he is worth a roster spot" in prompt and "is added today" in prompt
 
 
 # What this league's claims took to win through week 10 of 2026, after a breakout game and otherwise.
@@ -328,7 +329,7 @@ def test_bid_scales_with_what_is_left():
 
 
 def test_bid_tiers_separate_a_starter_from_a_stash():
-    useful = waivers.suggest_bid({"gain": 2.0, "season_gain": 10}, 100, 0)
+    useful = waivers.suggest_bid({"gain": 2.0, "ahead_gain": 6.0, "season_gain": 10}, 100, 0)
     speculative = waivers.suggest_bid({"gain": 0.0, "season_gain": 40}, 100, 0)
     nothing = waivers.suggest_bid({"gain": 0.0, "season_gain": 2}, 100, 0)
     assert useful == (8, 15) and speculative == (2, 5) and nothing == (0, 1)
@@ -778,7 +779,7 @@ def test_repeat_value_earns_real_money_and_a_one_week_fill_does_not():
 
 
 def test_a_streamer_for_this_week_only_is_also_cheap():
-    streamer = {"gain": 2.5, "season_gain": 0, "ahead_gain": 2.5, "weeks_helped": 1}
+    streamer = {"gain": 3.5, "season_gain": 0, "ahead_gain": 3.5, "weeks_helped": 1}
     assert waivers.suggest_bid(streamer, 100, 0) == (2, 5)
 
 
@@ -1516,6 +1517,76 @@ def test_gather_carries_on_when_pending_claims_cannot_be_read():
          waivers.POOL_LOG) = saved
     assert context["claims_unread"] and context["claims"] == [] and context["committed"] == 0
     assert len(context["candidates"]) == 1, "the report goes on as before"
+
+
+def _search(n):
+    return [{"type": "server_tool_use", "id": f"s{n}", "name": "web_search", "input": {"query": "news"}},
+            {"type": "web_search_tool_result", "tool_use_id": f"s{n}", "content": []}]
+
+
+def test_the_write_up_is_what_claude_wrote_after_its_last_search():
+    """Dec 2 printed "Lions carry a glute issue limited Andrews ... — wait, that's old": text from either
+    side of a search, joined up."""
+    import contextlib, io
+    blocks = ([{"type": "text", "text": "Add Lions D/ST now. Lions carry "}] + _search(1)
+              + [{"type": "text", "text": "a glute issue limited Andrews",
+                  "citations": [{"title": "Old", "url": "https://old.example/andrews"}]},
+                 {"type": "text", "text": " — wait, that's old."}] + _search(2)
+              + [{"type": "thinking", "thinking": "Mayfield starts."}, {"type": "text", "text": "Mayfield is confirmed: "},
+                 {"type": "text", "text": "he starts Week 13.",
+                  "citations": [{"title": "CBS", "url": "https://cbs.example/mayfield"}]}])
+    with contextlib.redirect_stdout(io.StringIO()) as log:
+        text = waivers._render(blocks, "end_turn")
+    assert text.startswith("Mayfield is confirmed: he starts Week 13."), text
+    assert "Lions carry" not in text and "wait" not in text
+    assert "https://cbs.example/mayfield" in text and "old.example" not in text, "sources from what's printed"
+    assert "left out" in log.getvalue(), "the log says when text was dropped"
+    assert waivers._render([{"type": "text", "text": "Bid $3 on Somebody."}], "end_turn") == "Bid $3 on Somebody."
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert waivers._render([{"type": "text", "text": "Let me check."}] + _search(1), "end_turn") is None, \
+            "nothing after the last search: no write-up, so the call is tried again without search"
+
+
+def test_the_brief_gives_every_player_his_team_and_this_weeks_game():
+    from datetime import datetime
+    context = _sample_context(games={1: (8, datetime(2026, 12, 6, 13, 0))})   # team 1 (ATL) hosts Detroit
+    context["candidates"][0]["pro_team"] = 33                                 # Baltimore, off this week
+    brief = waivers.brief_for_claude(context)
+    assert {k: brief["available"][0][k] for k in ("team", "this_week")} == {"team": "BAL", "this_week": "bye"}
+    assert {k: brief["my_starters"][0][k] for k in ("team", "this_week")} == \
+        {"team": "ATL", "this_week": "vs DET, Sun 1:00 PM"}
+    assert brief["my_starters"][0]["injury_status"] == "ACTIVE"
+    prompt = _prompt_sent()
+    assert "use them, not a search, for who plays this week" in prompt
+    assert "only what you write after your last search is printed" in prompt
+    assert "never correct yourself" in prompt
+    assert "Say plainly what to skip" not in prompt and "mention a skip in the text only when news" in prompt
+
+
+def test_a_quarterback_add_costs_a_quarterback_once_you_carry_two():
+    """Dec 2: Baker Mayfield was offered for Emari Demercado with two quarterbacks on the roster."""
+    roster = spread(full_roster(backup_qb=player("QB", BENCH, 14.0, season=200.0)))
+    horizon = waivers.schedule_ahead(GAMES, {}, 2)
+    cut = waivers.drop_for(on_team(free_agent("QB", 16.6, season=205.0), 30), list(roster.values()),
+                           SLOTS, horizon, 2, WIRE)
+    assert cut["name"] == roster["backup_qb"]["name"], "the weaker of your two, never a back or receiver"
+    one_qb = spread(full_roster())
+    cut = waivers.drop_for(on_team(free_agent("QB", 16.0, season=205.0), 30), list(one_qb.values()),
+                           SLOTS, horizon, 2, WIRE)
+    assert cut["position"] != "QB", "a first backup doesn't cost your starter"
+
+
+def test_a_gain_inside_a_projections_miss_is_not_listed():
+    """Dec 2 listed Baker Mayfield (+1.3, this week only) and Mark Andrews (+0.7 over five weeks)."""
+    baker = {"id": 1, "position": "QB", "gain": 1.3, "ahead_gain": 1.3, "season_gain": 0, "weeks_helped": 1}
+    andrews = {"id": 2, "position": "TE", "gain": 0.0, "ahead_gain": 0.7, "season_gain": 3, "weeks_helped": 1}
+    lions = {"id": 3, "position": "D/ST", "gain": 0.7, "ahead_gain": 4.5, "season_gain": 16, "weeks_helped": 3}
+    bates = {"id": 4, "position": "K", "gain": 10.3, "ahead_gain": 10.3, "season_gain": 0, "weeks_helped": 1}
+    assert waivers.bid_band(baker) == waivers.bid_band(andrews) == 3
+    assert [c["id"] for c in waivers.shortlist_from([lions, baker, andrews, bates])] == [3, 4], \
+        "a five-week gain and a hole fill-in still make it"
+    assert waivers.bid_band(dict(baker, gain=3.0, ahead_gain=3.0)) == 2, "+3 is enough"
+    assert waivers.bid_band(dict(baker, position="RB", role={"touches": 19})) == 2, "a next man up always is"
 
 
 if __name__ == "__main__":

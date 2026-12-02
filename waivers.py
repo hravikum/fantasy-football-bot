@@ -277,11 +277,18 @@ MIN_CLAIMS = 10        # this many claims of his kind have been seen; then your 
 STARTER, STASH = (0.75, 0.90), (0.50, 0.75)
 ODDS = {0.50: "half", 0.75: "three in four", 0.90: "nine in ten"}
 STREAM_ONLY = {"K", "D/ST"}   # one slot, no flex, another one always available
+QB_SLOT = 0                   # ESPN's lineup slot id; no flex takes a quarterback in this league
+# Points he must add this week, or over the five weeks, to be listed (unless his season gain is 15+).
+# Less is inside a projection's usual miss: on Dec 2 Baker Mayfield (+1.3, this week only) and Mark
+# Andrews (+0.7 over five weeks) were listed, and the write-up spent most of its words on them.
+LIST_BAR = 3.0
 
 
 def _projection_band(candidate):
     gain, season_gain = candidate["gain"], candidate["season_gain"]
     ahead = candidate.get("ahead_gain", gain)
+    if max(gain, ahead) < LIST_BAR and season_gain < 15:
+        return 3
     # A one-week fill-in is worth having but not worth real money; FAAB is for repeat value.
     one_week_fill = candidate.get("weeks_helped") == 1 and season_gain <= 0
     if gain >= 3.0 and season_gain > 0:
@@ -372,12 +379,17 @@ def drop_for(candidate, roster, slot_counts, horizon, this_week, replacement):
     week: the swap's value counts that week as lost (kicker_weeks), and the hole is filled that
     week. Letting the hole check fall through to the bench is how week 11 offered Treylon Burks
     for Jason Sanders (off in week 13) one row below Jason Myers for Cairo Santos.
+
+    A quarterback is paid for with a quarterback once you carry more than the lineup starts, since
+    a third one never plays. On Dec 2 Baker Mayfield was offered for Emari Demercado with two
+    quarterbacks already on the roster, as Justin Herbert had been for Marvin Harrison Jr. in November.
     """
-    if candidate["position"] in STREAM_ONLY:
-        same = sorted((p for p in roster if p["position"] == candidate["position"] and not p.get("claim")),
-                      key=lambda p: (surplus(p, replacement), season_pace(p)))
-        if same:
-            return same[0]
+    same = sorted((p for p in roster if p["position"] == candidate["position"] and not p.get("claim")),
+                  key=lambda p: (surplus(p, replacement), season_pace(p)))
+    carried = sum(1 for p in roster if p["position"] == candidate["position"])
+    full_at_qb = candidate["position"] == "QB" and carried > slot_counts.get(QB_SLOT, 1)
+    if same and (candidate["position"] in STREAM_ONLY or full_at_qb):
+        return same[0]
     joined = roster + [candidate]
     placed, _ = plan(joined, slot_counts, horizon[0][1])
     holes = [sum(shortfalls(projected_for(joined, w, this_week), slot_counts, g).values()) for w, g in horizon]
@@ -575,6 +587,7 @@ def faab_line(context):
 
 
 RETRY_WAITS = (3, 20)   # seconds before the second and third tries at a call to Claude
+WRITING = {"text", "thinking", "redacted_thinking"}   # every other block in a reply is part of a search
 NO_WRITE_UP = ("No write-up today: the call to Claude failed, and the reason is in the log. The table is "
                "complete, but nobody has checked the news behind it.")
 
@@ -615,11 +628,20 @@ def _complete(body, headers):
 
 
 def _render(blocks, stop_reason):
-    """The write-up as Claude wrote it, plus the sources behind its claims.
+    """The write-up as Claude wrote it after its last search, plus the sources behind its claims.
 
     Cited passages arrive as separate text blocks mid-sentence, so they are joined with
     nothing between them. The sources are what let you check a claim before acting on it.
+
+    Text written before a search is left out. Joined up with what came after, it printed Dec 2's
+    "Lions carry a glute issue limited Andrews ... — wait, that's old": a sentence begun before a
+    search, the text after it, and a correction made along the way.
     """
+    last_search = max((i for i, b in enumerate(blocks) if b.get("type") not in WRITING), default=-1)
+    before = sum(len(b.get("text", "")) for b in blocks[:last_search + 1] if b.get("type") == "text")
+    if before:
+        print(f"(write-up: left out {before} characters Claude wrote before its last search)")
+    blocks = blocks[last_search + 1:]
     text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
     if not text:
         return None
@@ -663,15 +685,19 @@ def ask_claude(brief):
         "him with zero, not with that starter. A kicker or a defense replaces "
         "the one you have; never drop another position to carry two. Kickers are interchangeable in any week "
         "both play (their projections predicted nothing in 2025 or 2026), so dropping yours for one who covers "
-        "his bye costs nothing after it. A candidate whose availability says free "
-        "agent should be added today, before someone else does, with no bid. For each: the player, a bid (none "
+        "his bye costs nothing after it. A free agent is judged like anyone else: being free changes how you "
+        "get him, not whether he is worth a roster spot. One worth adding is added today, before someone else "
+        "does, with no bid. For each: the player, a bid (none "
         "for a free agent), and the drop. note_on_bids says what each end of a suggested range has won in this "
         "league. Take the bid from the range, toward the high end when he would start for you and faab_pace shows money to spare: "
         "FAAB left over when the season ends buys nothing. If your search shows he is this week's most wanted "
         "pickup (a new starter, a featured role) and he is not already priced as in demand, bid from the "
         "in-demand line and say why. Every candidate comes with the drop that costs least; use it unless "
         "you have a reason to prefer another, and give that reason. Compare players only with numbers that appear in the data, never an "
-        "estimate of one that doesn't. Say plainly what to skip and why. "
+        "estimate of one that doesn't. Each player's team and this_week (his opponent and kickoff, or bye) "
+        "are in the data: use them, not a search, for who plays this week. A skip's reason goes in its row of "
+        "the JSON block, which the table prints; mention a skip in the text only when news you found is the "
+        "reason. "
         "my_pending_claims are bids the manager has already placed: never suggest claiming those players "
         "again. Judge each one as it stands today: cancel a claim whose reason has gone (a one-week fill-in "
         "whose game is over, a role the news says has ended), raise one whose bid is under "
@@ -681,8 +707,10 @@ def ask_claude(brief):
         "first sign of a role change; null in the weekly list means he didn't play), and say when news takes effect: "
         "a pending suspension is not an absence this week. The report's table prints your call on every "
         "candidate beside his numbers, so the text must agree with those calls; spend it on what a row can't "
-        "say: the news you found, and the reason for any call that leaves a suggested bid or drop. Under 250 "
-        "words, no preamble, no headings. Then end with your call on every candidate in available, as a JSON "
+        "say: the news you found, and the reason for any call that leaves a suggested bid or drop. Do all your "
+        "searching before you write: only what you write after your last search is printed. Settle each fact "
+        "before you write it, because the text is printed exactly as written; never correct yourself in it. "
+        "Under 250 words, no preamble, no headings. Then end with your call on every candidate in available, as a JSON "
         "block fenced with ```json and nothing after it: "
         '{"calls": [{"player": "<name exactly as in the data>", "call": "add" (a free agent) or "bid" (on '
         'waivers) or "skip", "bid": <dollars, for a bid>, "drop": "<name, for an add or a bid>", '
@@ -1526,6 +1554,7 @@ def gather(espn, rate_shadow=False):
         "candidates": shortlist,
         "drops": drop_candidates(planned, planned_target, slot_counts, horizon, week, replacement_level(scored)),
         "roster": planned, "target": planned_target,   # every pending claim through (planning_roster)
+        "games": games,
     }
 
 
@@ -1533,14 +1562,35 @@ def _per_game(player):
     return round(season_pace(player) / GAMES_PER_SEASON, 1)
 
 
-def _projections(player):
+def _where(player, games):
+    """His NFL team and this week's game, so the write-up needn't search for either.
+
+    On Dec 2 it had to: told only names, it searched to learn that Mark Andrews is a Raven and that
+    Baltimore was off, and found an old article that had him playing in week 13.
+    """
+    if games is None:
+        return {}
+    team = PRO_TEAMS.get(player.get("pro_team"), "?")
+    if team == "FA":
+        return {"team": "no NFL team", "this_week": "no game"}
+    game = games.get(player["pro_team"])
+    if not game:
+        return {"team": team, "this_week": "bye"}
+    opponent, kickoff = game
+    when = f", {_when(kickoff)}" if kickoff else ""
+    return {"team": team, "this_week": f"vs {PRO_TEAMS.get(opponent, '?')}{when}"}
+
+
+def _projections(player, games=None):
     """The same fields for roster players as for free agents, so every comparison is like for like."""
-    return {"name": player["name"], "position": player["position"],
+    return {"name": player["name"], "position": player["position"], **_where(player, games),
+            "injury_status": player.get("injury_status"),
             "week_projection": player["projection"], "level_per_game": _per_game(player)}
 
 
 def brief_for_claude(context):
     """Just the decision-relevant numbers, not the whole roster dump."""
+    games = context.get("games")
     return {
         "week": context["week"],
         "faab_left": context["budget_left"],
@@ -1549,9 +1599,11 @@ def brief_for_claude(context):
         "faab_of_rivals": sorted(context["rivals"], reverse=True),
         "lineup_holes_this_week": context.get("holes_now", []),
         "lineup_holes_ahead": context["gaps"],
-        "my_starters": [_projections(p) for p in context["roster"] if context["target"][p["id"]] not in (BENCH, IR)],
-        "my_bench": [_projections(p) for p in context["roster"] if context["target"][p["id"]] == BENCH],
-        "available": [{"name": c["name"], "position": c["position"],
+        "my_starters": [_projections(p, games) for p in context["roster"]
+                        if context["target"][p["id"]] not in (BENCH, IR)],
+        "my_bench": [_projections(p, games) for p in context["roster"] if context["target"][p["id"]] == BENCH],
+        "available": [{"name": c["name"], "position": c["position"], **_where(c, games),
+                       "injury_status": c.get("injury_status"),
                        "rostered_pct": c["percent_owned"], "rostered_pct_change": c["percent_change"],
                        "week_projection": c["projection"], "level_per_game": _per_game(c),
                        "lineup_gain_this_week": c["gain"],
@@ -1601,7 +1653,8 @@ def brief_for_claude(context):
 def _claim_brief(judged, context):
     """One pending claim as the write-up sees it: what was bid, and the same numbers a new claim gets."""
     claim, odds = judged["claim"], claim_odds(judged, context.get("past_claims"))
-    return {"name": judged["name"], "position": judged["position"], "my_bid": claim["bid"],
+    return {"name": judged["name"], "position": judged["position"], **_where(judged, context.get("games")),
+            "my_bid": claim["bid"],
             "drop": judged["drop"]["name"] if judged.get("drop") else None,
             "runs": _when(judged["clears"]) if judged.get("clears") else None,
             "injury_status": judged["injury_status"],

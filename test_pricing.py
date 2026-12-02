@@ -21,7 +21,7 @@ def test_percentile_reads_the_sample():
 
 
 STARTER = {"position": "WR", "gain": 4.0, "season_gain": 60}
-STASH = {"position": "WR", "gain": 0.5, "season_gain": 0}
+STASH = {"position": "WR", "gain": 0.5, "ahead_gain": 3.0, "season_gain": 0}
 BREAKOUT = {"week": 5, "points": 21.0, "before": 4.0}
 
 
@@ -64,7 +64,7 @@ def test_a_starter_is_bid_to_win_three_in_four_and_a_stash_one_in_two():
     assert waivers.suggest_bid(STASH, 100, 0, past) == (2, 4)
     low, high = waivers.suggest_bid(dict(STASH, breakout=BREAKOUT), 100, 0, past)
     assert (low, high) == (16, 29) and sum(price < low for price in RICH) == 5, "half of ten"
-    useful = {"position": "WR", "gain": 2.0, "season_gain": 10}
+    useful = {"position": "WR", "gain": 2.0, "ahead_gain": 6.0, "season_gain": 10}
     assert waivers.suggest_bid(useful, 100, 0, past) == waivers.suggest_bid(STARTER, 100, 0, past), \
         "anyone who would start for you is bid at the same odds"
 

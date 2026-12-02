@@ -434,9 +434,10 @@ and the report shows `free` in place of a bid for one who has cleared.
 
 Only players worth a bid are listed. When nobody added to your lineup, the list used to fill up
 with the most widely rostered free agents at +0.0 and $0-1, which is how Justin Herbert sat on it
-for weeks; on Nov 16 seven of the eight rows were like that. Now a player is listed if he helps
-this week, over the next five, or by 15 points or more over the season, or if he is a next man
-up. On a day with nobody, the report says so.
+for weeks; on Nov 16 seven of the eight rows were like that. Now a player is listed if he adds 3
+points or more this week or over the next five (`LIST_BAR`), or 15 or more over the season, or if
+he is a next man up. Less than 3 is inside a projection's usual miss (Dec 2, below). On a day with
+nobody, the report says so.
 
 A kicker, a defense, or a player who fills one later week and nothing else is not listed until
 the week he is needed (`held` in `waivers.py`). There will be one like him on the wire that
@@ -485,6 +486,32 @@ report saw holes your bench could fill; now nobody is locked in a later week. Tu
 the one before the Wednesday run, was not affected. One Monday quirk remains: the snap-share
 column reads `out` for the week just played until the public snap counts are published later
 that day.
+
+## A clean write-up, and no third quarterback (Dec 2)
+
+The Dec 2 write-up printed "Lions carry a glute issue limited Andrews ... — wait, that's old", and
+told you to add Baker Mayfield for Emari Demercado with two quarterbacks already on the roster.
+
+- Every scrap of text Claude wrote during its searches was printed, joined with nothing between:
+  a sentence begun before a search, what came after it, and a correction made partway through.
+  Now only what Claude writes after its last search is printed (`_render`; the log says how much
+  was left out), and the prompt tells it to search first, settle each fact, then write once.
+- Claude was told names, positions and numbers, never teams, so it searched to find that Andrews
+  is a Raven and Baltimore was off, and found a stale article. The brief now gives every player
+  his team, this week's opponent and kickoff or "bye", and his injury status (`_where`).
+- The prompt said a free agent "should be added today", and Claude read it as add every free agent.
+  J.J. McCarthy shows it: a skip at +2.4 for one week on Tuesday, Nov 24, and an add on Wednesday
+  with the same numbers, once he had cleared waivers. Now being free changes how he is added, not
+  whether. A skip's reason stays in its table row unless news is the reason.
+- A quarterback add is paid for with your weaker quarterback once you carry two (`drop_for`), as a
+  kicker or defense add already is. Only one quarterback starts, so a third never plays. Herbert
+  was offered for Marvin Harrison Jr. the same way in November.
+- Mayfield (+1.3, this week only) and Andrews (+0.7 over five weeks) were listed at all because
+  anything above zero was. `LIST_BAR` (3 points) now keeps them off. Over the 51 rows of the Nov 16
+  to Dec 2 reports it would have removed 18, five of them adds or bids: McCarthy, Mayfield, one-week
+  flex plays for Brian Thomas Jr. and Josh Cameron, and Dawson Knox. Shipley stays, as a next man
+  up. The cost: Knox and Cameron were news calls the numbers hadn't caught up with, and the bar
+  hides those too.
 
 ## Bids
 
