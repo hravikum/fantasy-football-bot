@@ -173,3 +173,65 @@ NEEDS YOU: K: Jason Sanders can't play (bye week), and nobody on your bench can 
 Applied and confirmed on ESPN: 2 move(s).
 exit 0
 
+--- 2026-12-02 06:07:14 waivers.py --email --rate-shadow ---
+(rate shadow: 246 backs and receivers rated, expected points through week 12; 167 free agents logged; the top 8 by points agree on 7)
+Waiver report — Wed Dec 02, week 13
+
+Your FAAB: $42 of $100   (minimum bid $0)
+  $8 a week for the 5 weeks of waivers left, this one included; $5 a week spent so far
+Rivals with the most FAAB: $100, $95, $83
+Claims processed: Thu 3:52 AM, Sat 3:11 AM, Wed 4:11 AM
+Your claims last night:
+  Won Will Shipley for $12 (next best bid $3)
+  Won Jake Bates for $1 (nobody else claimed him); dropped Jason Sanders
+  Lost Eagles D/ST to -$100: $3 against your $1
+  This season: 14 won of 21 decided on price
+
+PLAYER               POS   TEAM    OWN%    +/-   SNAP%    WK LEVEL   NOW   5WK  SEASON  BID     CALL      DROP FOR HIM
+Lions D/ST           D/ST  DET      46%   -0.6       -   5.1     -  +0.7  +4.5     +16  free    add       Chargers D/ST
+    Free agent, clear rest-of-season upgrade (16 vs 4.4)
+Mark Andrews         TE    BAL      55%   -2.4   62→52   0.0     -  +0.0  +0.7      +3  $2-5    skip      -
+    Ravens on bye, only 3-pt rest-of-season gain, Fannin solid
+
+This week only: fills a hole or streams one game, adds nothing after:
+Baker Mayfield       QB    TB       22%   +0.8 100→100  16.6  12.1  +1.3  +1.3      +0  free    add       Emari Demercado
+    Confirmed starter, 16.6 proj, free, Demercado inactive
+Jaguars D/ST         D/ST  JAX      78%   -6.8       -   5.3     -  +1.0  +0.6      +0  $1-4    skip      -
+    One-week only; free Lions D/ST is the better season-long pick
+
+What it has taken to win a claim in this league (bids.py):
+  Backs and receivers after a breakout game, and next men up (23 claims): $8 won half, $18 won three
+    in four, $31 won nine in ten
+  Everyone else at quarterback, back, receiver and tight end (83 claims): $2 won half, $5 won three
+    in four, $12 won nine in ten
+  Kickers and defenses (73 claims): $1 won half, $4 won three in four, $7 won nine in ten
+  For a player who would start for you, the range runs from the bid that won three in four to the
+    one that won nine in ten; for a stash, from half to three in four.
+
+------------------------------------------------------------
+
+Add Lions D/ST and Baker Mayfield now, free, before someone else grabs them. Lions carry a glute issue limited Andrews at one point this year, but by Week 13 "Andrews is not on the injury report, and barring a surprise, he is expected to play" for a bye-week Ravens offense — wait, that's old; this week Baltimore's actually off, which is why Andrews projects 0 and only adds 3 points the rest of the season. That's too thin to pay FAAB for with a solid Fannin Jr. already starting at TE and five crowded bench spots — skip him.
+
+Mayfield is confirmed: Mayfield will remain the Buccaneers' starter for the team's Week 13 game against the Los Angeles Chargers, with Bowles saying he still gives the team the best chance to win. He projects 16.6 this week, above both your own QBs, and costs nothing since he's a free agent — drop the inactive Demercado for him as pure bench insurance.
+
+Lions D/ST has a real rest-of-season gain (16) your Chargers D/ST (projected 4.4) can't match; add now, no bid, no reason to wait for a waiver run 14 teams deep.
+
+Jaguars D/ST only helps this single week (gain 1.0, zero rest-of-season) and you already have the better free Lions option covering the position — skip, don't spend FAAB on a one-week rental when a season-long upgrade is free.
+
+No pending claims to revisit. With $42 left and only $8/week pace, saving the budget for real roster needs (next-man-up backs, breakout receivers) beats spending on a bye-week TE with a 3-point ceiling.
+
+Sources:
+- Mark Andrews Injury Updates
+  https://www.draftsharks.com/injury-update/mark-andrews/10009
+- Will Bucs stick with Baker Mayfield as starter? QB cites field conditions for 'MNF' struggles - CBS Sports
+  https://cbssports.com/nfl/news/bucs-todd-bowles-to-keep-baker-mayfield-as-star-jalon-daniels
+
+"free": he has cleared waivers, so he costs nothing and goes to whoever adds him first. Everyone else is decided by bid at the next run.
+
+WK is ESPN's projection for this week. LEVEL is what he scores a game on this season's
+evidence (values.py), and it is what the weeks after this one are valued at. A dash means
+ESPN's season projection is used as it is: tight ends, kickers and defenses.
+
+Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
+exit 0
+
