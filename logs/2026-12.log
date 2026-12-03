@@ -276,3 +276,23 @@ ESPN's season projection is used as it is: tight ends, kickers and defenses.
 Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
 exit 0
 
+--- 2026-12-03 09:06:15 lineup.py --live ---
+Week 13 lineup
+
+Current starters project 115.4
+Best legal lineup projects 116.0  (+0.5)
+
+  KC Concepcion               BE -> WR      8.6  [QUESTIONABLE]
+  Justin Jefferson            WR -> FLEX   15.0
+  Kyle Monangai             FLEX -> BE      8.0
+
+Later kickoffs go to FLEX, so a late scratch there can be covered from any position.
+Watch: Harold Fannin Jr. would start and is listed QUESTIONABLE
+Watch: KC Concepcion would start and is listed QUESTIONABLE
+Watch: Carnell Tate would start and is listed QUESTIONABLE
+Watch: David Montgomery would start and is listed QUESTIONABLE
+
+
+Applied and confirmed on ESPN: 3 move(s).
+exit 0
+
