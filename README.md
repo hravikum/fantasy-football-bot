@@ -45,7 +45,7 @@ python3 lineup.py --live --force    apply the best lineup even below the point b
 python3 lineup.py --live --near-kickoff   the same, only if a game kicks off within 95 minutes
 python3 waivers.py                  print the waiver report
 python3 waivers.py --email          print it and send it
-python3 waivers.py --rate-shadow    also rank the wire by rate and by wins and log it; Tuesdays, emails the comparison
+python3 waivers.py --rate-shadow    also rank the wire by rate and by wins and log it; Tuesdays, sends the comparison
 python3 shadow.py [--email]         the rate and wins comparison from the log, printed (and sent)
 python3 trades.py --give "A" --get "B"   what a trade does to both lineups, read-only
 python3 trades.py --watch           email an analysis of each new proposal sent to you or by you
@@ -618,7 +618,11 @@ game over ESPN's season projection a game, with this week's ESPN projection and 
 the last two games against the season, and a tally of how every earlier flag has scored since;
 where the rate and the level disagree most and why (work and beyond); and a scorecard of what
 each list's top five have scored since. Both count only games that kicked off after the run that
-picked a player, over that week and the next three. A back or receiver who hasn't played in
+picked a player, over that week and the next three. Email gets all of it as text. Slack (Dec 3)
+gets its own layout: in the channel, a card for each hidden-value player, who only the report's or
+only the rate's top 8 has, and the scorecard in two lines; in the thread, every list's places as a
+Slack table (the wins columns only when they differ from the points columns), the disagreements,
+the whole scorecard and how the lists work. A back or receiver who hasn't played in
 either of his team's last two games keeps his level in the rate's lists too: the rate counts only
 games played, so his rate is old work. `python3 shadow.py` prints the comparison any day. The
 expected-points file updates within a day of each game; a game it doesn't have yet is left out of

@@ -1,9 +1,10 @@
 """See the Slack layouts without waiting for the day each one comes up.
 
-Builds the waiver report, a lineup update, a trade offer and a failure notice from sample data (the
-waiver report is Tuesday Nov 24's), checks each against Slack's limits, and with --post posts them to
-the channel in .env, each headed "Preview", with the thread replies under the waiver report and the
-trade offer. Nothing goes to ESPN or by email.
+Builds the waiver report, a lineup update, a trade offer, Tuesday's rate shadow comparison and a
+failure notice from sample data (the waiver report is Tuesday Nov 24's, the rate shadow Thursday Dec
+3's), checks each against Slack's limits, and with --post posts them to the channel in .env, each
+headed "Preview", with the thread replies under the waiver report, the trade offer and the rate
+shadow. Nothing goes to ESPN or by email.
 
     python3 slack_preview.py           check the layouts, post nothing
     python3 slack_preview.py --post    post them
@@ -21,11 +22,13 @@ import bids
 import claim
 import claim_probe
 import lineup
+import shadow
 import slack
 import trades
 import waivers
 from espn import BENCH, ESPN, parse_roster_entry
 from test_lineup import GAMES, SLOTS, full_roster, player
+from test_shadow import run_rows
 from test_trades import BEFORE_IT_EXPIRES, PROPOSAL, run
 
 CLE, NYG, NYJ, WSH, LAC, PHI, JAX = 5, 19, 20, 28, 24, 21, 30
@@ -128,6 +131,30 @@ def trade_offer():
             [slack.monospace(trades.describe(result, ctx))])
 
 
+def rate_shadow():
+    """The comparison from a sample log shaped like Thursday Dec 3's run, with one earlier flag scored."""
+    names = {1: "Kayshon Boutte", 2: "Jerry Jeudy", 3: "Jahan Dotson", 4: "Tre' Harris", 5: "Emanuel Wilson",
+             6: "Chris Godwin Jr.", 7: "Rashod Bateman", 8: "Brian Thomas Jr.", 9: "Marvin Harrison Jr.",
+             10: "Treylon Burks", 11: "Savion Williams", 12: "Audric Estime"}
+    level, rate = [1, 2, 3, 4, 5, 6, 7, 8, 10, 9, 11, 12], [1, 3, 4, 2, 9, 5, 7, 10, 6, 8, 11, 12]
+    today = run_rows("2026-12-03T06:07:00", 13, {"points_now": level, "wins_now": level,
+                                                 "points_new": rate, "wins_new": rate}, names)
+    shape = {1: (4, 7.0, 6.9), 2: (9, 6.2, 6.0), 3: (2, 5.9, 6.3), 4: (3, 5.7, 6.2), 5: (13, 5.4, 5.4),
+             6: (35, 5.3, 4.9), 7: (6, 5.2, 5.2), 8: (38, 5.0, 4.5), 9: (49, 4.0, 5.5), 10: (7, 4.2, 5.0),
+             11: (1, 2.4, 4.2), 12: (2, 2.9, 4.5)}
+    for row in today:
+        owned, level_now, rate_now = shape[int(row["player_id"])]
+        row.update(percent_owned=str(owned), level=str(level_now), rate=str(rate_now), espn=str(rate_now),
+                   rate_work=str(rate_now - 0.2), rate_beyond="0.2")
+    today[2].update(espn="4.0", espn_week="6.7", work_recent="6.1", work_average="6.2")     # Dotson
+    today[8].update(espn="0.0", espn_week="6.0", work_recent="5.1", work_average="5.7")     # Harrison Jr.
+    today[4]["active"] = "0"                                                                # Wilson, idle
+    earlier = [dict(row, logged_at="2026-11-23T06:07:00", week="12") for row in today]
+    subject, text = shadow.summary(earlier + today, {9: {12: (6.0, 9.4), 13: (6.0, 7.2)}})
+    blocks, thread = shadow.slack_layout(earlier + today, {9: {12: (6.0, 9.4), 13: (6.0, 7.2)}}, text)
+    return subject, blocks, thread
+
+
 def failure():
     subject = "lineup run failed"
     return subject, slack.alert(subject, "Error: ESPN rejected the cookies (401). Re-copy ESPN_S2 and SWID "
@@ -178,7 +205,7 @@ if __name__ == "__main__":
     if "--bid-card" in sys.argv:
         bid_card(int(sys.argv[sys.argv.index("--bid-card") + 1]))
         sys.exit(0)
-    for build in (waiver_report, lineup_message, lineup_hole, trade_offer, failure):
+    for build in (waiver_report, lineup_message, lineup_hole, trade_offer, rate_shadow, failure):
         subject, blocks, thread = build()
         print(f"{build.__name__}: {check(blocks)}" + (f"; thread: {', '.join(check(t) for t in thread)}" if thread else ""))
         if "--post" in sys.argv:

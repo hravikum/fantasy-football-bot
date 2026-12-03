@@ -249,6 +249,92 @@ def test_a_hair_under_zero_wins_ties_with_zero():
 def test_nothing_logged_says_so():
     subject, text = shadow.summary([], {})
     assert "nothing logged" in subject and "No shadow runs" in text
+    assert shadow.slack_layout([], {}, text) == (None, None), "Slack gets the plain text then"
+
+
+def texts(blocks):
+    """Every piece of text in a layout, as slack_preview.check reads them."""
+    found = []
+    for b in blocks:
+        if b["type"] in ("section", "header"):
+            found.append(b["text"]["text"])
+        elif b["type"] == "context":
+            found += [e["text"] for e in b["elements"]]
+        elif b["type"] == "table":
+            found += [" | ".join(cell["text"] for cell in row) for row in b["rows"]]
+    return found
+
+
+def ten_receivers(wins_new=None):
+    """A run of ten receivers where the rate's top 8 swaps the level's 8th for its 9th."""
+    names = {pid: f"Receiver {pid}" for pid in range(1, 11)}
+    level, rate = list(range(1, 11)), [9, 1, 2, 3, 4, 5, 6, 7, 8, 10]
+    return run_rows("2026-12-01T06:07:00", 13, {"points_now": level, "wins_now": level, "points_new": rate,
+                                                 "wins_new": wins_new or rate}, names)
+
+
+def test_slack_puts_the_decisions_in_the_channel_and_the_detail_in_the_thread():
+    names = {1: "Mack Hollins", 2: "Darius Cooper", 3: "Steady Eddie"}
+    order = {key: [1, 2, 3] for key in shadow.LISTS}
+    earlier = run_rows("2026-11-10T06:07", 10, order, names)
+    today = run_rows("2026-11-23T06:07", 12, order, names)   # as in the hidden-value test above
+    for rows, unprojected in ((earlier, (1, 2)), (today, (1,))):
+        for row in rows:
+            if int(row["player_id"]) in unprojected:
+                row.update(espn="0.0", rate="6.2")
+    by_player = {1: {11: (7.0, 7.3), 12: (7.0, 7.3)}, 2: {11: (5.0, 1.0)}}
+    subject, text = shadow.summary(earlier + today, by_player)
+    blocks, thread = shadow.slack_layout(earlier + today, by_player, text)
+    channel = "\n".join(texts(blocks))
+    assert blocks[0]["text"]["text"] == "Rate shadow · week 12" and "Mon 6:07 AM run" in channel
+    assert "*Hidden value: 1 today*" in channel
+    card = next(t for t in texts(blocks) if t.startswith("*Mack Hollins*"))
+    assert card.splitlines() == ["*Mack Hollins* · WR · 10% rostered · 1st by rate",
+                                 "*6.2* a game by rate · ESPN says 0.0 (6.5 this week), your bench 5.0",
+                                 "Work: 8.0 a game over his last 2, 7.5 over the season"], card
+    assert "Steady Eddie" not in card and "*Steady Eddie*" not in channel, "only flagged players get a card"
+    assert "Flags so far: 3, and 2 have played since. They scored 4.2 a game; ESPN said 0.0, the rate 6.2. " \
+           "1 of 2 beat ESPN by 2+." in channel
+    assert "share 3 of their top 8" in channel and "same top 8, same order" in channel
+    assert "PLAYER" not in channel and "```" not in channel, "no monospace table in the channel"
+
+    details, plain = thread
+    assert [b["type"] for b in details].count("table") == 1, "Slack takes one table a message"
+    table = next(b for b in details if b["type"] == "table")["rows"]
+    assert [cell["text"] for cell in table[0]] == ["Player", "Pos", "Own%", "Level", "Rate", "By level", "By rate"], \
+        "the wins columns are left out while they match the points columns"
+    assert [cell["text"] for cell in table[1]] == ["Mack Hollins", "WR", "10", "6.0", "6.2", "1", "1"]
+    assert "How the four lists work" in "\n".join(texts(details))
+    assert plain == shadow.slack.monospace(text), "if Slack won't take the table, the thread is the email's text"
+    for layout in (blocks, details):
+        assert len(layout) <= 50 and all(len(t) <= 3000 for t in texts(layout))
+
+
+def test_slack_names_who_only_one_list_has_in_its_top_8():
+    rows = ten_receivers()
+    blocks, _ = shadow.slack_layout(rows, {}, "text")
+    channel = "\n".join(texts(blocks))
+    assert "*The report and the rate share 7 of their top 8*" in channel
+    assert "Only the rate's: Receiver 9 9th → 1st" in channel
+    assert "Only the report's: Receiver 8 8th → 9th" in channel
+    assert "*Hidden value:* nobody on today's wire." in channel, "run_rows' receivers are only 1 over ESPN"
+
+
+def test_slack_shows_the_wins_columns_when_wins_reorder_the_list():
+    rows = ten_receivers(wins_new=[1, 9, 2, 3, 4, 5, 6, 7, 8, 10])
+    blocks, (details, _) = shadow.slack_layout(rows, {}, "text")
+    assert "Ranking by wins changes the order: see the table in the thread." in "\n".join(texts(blocks))
+    table = next(b for b in details if b["type"] == "table")["rows"]
+    assert [cell["text"] for cell in table[0]][-4:] == ["Pts, level", "Pts, rate", "Wins, level", "Wins, rate"]
+
+
+def test_send_emails_the_text_and_posts_the_layout():
+    rows, sent = ten_receivers(), []
+    with contextlib.redirect_stdout(io.StringIO()):
+        subject = shadow.send(rows, {}, send_mail=lambda *args, **slack_parts: sent.append((args, slack_parts)))
+    (got_subject, text, html), parts = sent[0]
+    assert got_subject == subject and text == shadow.summary(rows, {})[1] and "<pre" in html, "the email is unchanged"
+    assert parts["blocks"][0]["type"] == "header" and len(parts["thread"]) == 2
 
 
 def test_the_comparison_goes_out_on_tuesdays_with_the_report():
