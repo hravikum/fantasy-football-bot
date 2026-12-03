@@ -244,3 +244,35 @@ Best legal lineup projects 115.8  (+0.0)
 Already the best legal lineup. No moves.
 exit 0
 
+--- 2026-12-03 06:07:13 waivers.py --email --rate-shadow ---
+(rate shadow: 245 backs and receivers rated, expected points through week 12; 165 free agents logged; the top 8 by points agree on 6)
+Waiver report — Thu Dec 03, week 13
+
+Your FAAB: $42 of $100   (minimum bid $0)
+  $8 a week for the 5 weeks of waivers left, this one included; $5 a week spent so far
+Rivals with the most FAAB: $100, $95, $83
+Claims processed: Sat 3:11 AM, Wed 4:11 AM, Thu 3:33 AM
+
+PLAYER               POS   TEAM    OWN%    +/-   SNAP%    WK LEVEL   NOW   5WK  SEASON  BID     DROP FOR HIM
+Nobody on the wire is worth a bid today.
+
+What it has taken to win a claim in this league (bids.py):
+  Backs and receivers after a breakout game, and next men up (23 claims): $8 won half, $18 won three
+    in four, $31 won nine in ten
+  Everyone else at quarterback, back, receiver and tight end (84 claims): $2 won half, $5 won three
+    in four, $12 won nine in ten
+  Kickers and defenses (73 claims): $1 won half, $4 won three in four, $7 won nine in ten
+  For a player who would start for you, the range runs from the bid that won three in four to the
+    one that won nine in ten; for a stash, from half to three in four.
+
+------------------------------------------------------------
+
+With no players listed in `available`, there is nothing on the wire to bid on this week — the thin 14-team pool has already been picked clean before this report. No `lineup_holes_this_week` or `lineup_holes_ahead` are flagged either, so there's no gap to fill with a priority claim. No player on your bench or in the starting lineup carries a `next_man_up` or `keeper_watch` flag, so there's no injury-driven stash or keeper angle to chase this week. There are also no `my_pending_claims` to review, raise, lower, or cancel. Your FAAB sits at $42 with a pace of about $8/week for five remaining weeks, so you're in fine shape to be patient rather than force a bid on a thin field — better to hold the bankroll for a real opportunity (a backfield injury, a breakout game, or a bye-week fill) than spend into nothing. Your bench drop candidates (Demercado, Shipley, Johnston) stay put since there's no replacement being offered. Nothing here warrants action; wait for Tuesday/Wednesday's next report when holes or waiver-eligible talent actually appear.
+
+WK is ESPN's projection for this week. LEVEL is what he scores a game on this season's
+evidence (values.py), and it is what the weeks after this one are valued at. A dash means
+ESPN's season projection is used as it is: tight ends, kickers and defenses.
+
+Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
+exit 0
+
