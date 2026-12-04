@@ -374,3 +374,35 @@ Watch: Carnell Tate would start and is listed QUESTIONABLE
 Watch: David Montgomery would start and is listed QUESTIONABLE
 exit 0
 
+--- 2026-12-04 06:07:15 waivers.py --email --rate-shadow ---
+(rate shadow: 247 backs and receivers rated, expected points through week 12; 164 free agents logged; the top 8 by points agree on 7)
+Waiver report — Fri Dec 04, week 13
+
+Your FAAB: $42 of $100   (minimum bid $0)
+  $8 a week for the 5 weeks of waivers left, this one included; $5 a week spent so far
+Rivals with the most FAAB: $100, $95, $83
+Claims processed: Wed 4:11 AM, Thu 3:33 AM, Fri 4:00 AM
+
+PLAYER               POS   TEAM    OWN%    +/-   SNAP%    WK LEVEL   NOW   5WK  SEASON  BID     DROP FOR HIM
+Nobody on the wire is worth a bid today.
+
+What it has taken to win a claim in this league (bids.py):
+  Backs and receivers after a breakout game, and next men up (23 claims): $8 won half, $18 won three
+    in four, $31 won nine in ten
+  Everyone else at quarterback, back, receiver and tight end (85 claims): $2 won half, $5 won three
+    in four, $12 won nine in ten
+  Kickers and defenses (73 claims): $1 won half, $4 won three in four, $7 won nine in ten
+  For a player who would start for you, the range runs from the bid that won three in four to the
+    one that won nine in ten; for a stash, from half to three in four.
+
+------------------------------------------------------------
+
+No free agents are listed as available this week, so there's nothing to bid on and no add to make. The three bench drop candidates (Emari Demercado, Will Shipley, Quentin Johnston) have no replacement named in the data to claim, so none of them should be dropped yet — holding them costs nothing and preserves flexibility. There are also no pending claims to review, no lineup holes this week, and no next-man-up flags on the roster to chase. With a thin 14-team wire and no names surfaced as available, the right move is to sit on $42 FAAB this run rather than force a speculative bid with no data-backed reason (no lineup gain, no next-man-up note, no injury news tying to a specific replacement). Re-check Wednesday's actual waiver wire once it populates; if a back or receiver emerges behind an injured starter, or a hole opens for a later week, that's when a claim becomes justified under the league's own bid ranges.
+
+WK is ESPN's projection for this week. LEVEL is what he scores a game on this season's
+evidence (values.py), and it is what the weeks after this one are valued at. A dash means
+ESPN's season projection is used as it is: tight ends, kickers and defenses.
+
+Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
+exit 0
+
