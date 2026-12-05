@@ -241,6 +241,19 @@ def test_the_probe_shows_every_record_of_a_claim_in_full():
     assert code == 0 and '"subOrder": 1' in printed and "record(s) of abc this week" in printed
 
 
+def test_the_probe_hides_member_ids_and_swid_in_logs_and_output():
+    secret = "{59224DF3-3D81-436F-9FB4-FF816CB8C0BF}"
+    league = ProbeWire()
+    league.pending[0]["memberId"] = secret
+    league.pending[0]["owners"] = [secret]
+    orig_cancel = league.cancel_claim
+    league.cancel_claim = lambda tid, week, cid: dict(orig_cancel(tid, week, cid), memberId=secret)
+    code, printed, logged = probe_with_log(["--show", "abc"], league, placed=())
+    assert code == 0 and secret not in printed and secret not in logged and '"<hidden>"' in printed
+    code, printed, logged = probe_with_log(["--cancel", "abc"], league)
+    assert code == 0 and secret not in printed and secret not in logged and '"<hidden>"' in printed
+
+
 class Posts(Session):
     def post(self, url, json=None, headers=None, timeout=None):
         self.sent.append((url, json, headers))

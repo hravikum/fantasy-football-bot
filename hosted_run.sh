@@ -11,6 +11,29 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
+# GitHub masks raw secret values, not normalized copies (space-stripped Gmail app passwords or
+# braceless/case-folded SWIDs) that Python derives at runtime.
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    if [ -n "${GMAIL_APP_PASSWORD:-}" ]; then
+        _pw_nospace="${GMAIL_APP_PASSWORD// /}"
+        if [ -n "$_pw_nospace" ] && [ "$_pw_nospace" != "$GMAIL_APP_PASSWORD" ]; then
+            echo "::add-mask::$_pw_nospace"
+        fi
+    fi
+    if [ -n "${SWID:-}" ]; then
+        _swid_bare="$(printf '%s' "$SWID" | tr -d ' \t\r\n{}')"
+        if [ -n "$_swid_bare" ]; then
+            _swid_upper="$(printf '%s' "$_swid_bare" | tr '[:lower:]' '[:upper:]')"
+            _swid_lower="$(printf '%s' "$_swid_bare" | tr '[:upper:]' '[:lower:]')"
+            echo "::add-mask::$_swid_bare"
+            echo "::add-mask::$_swid_upper"
+            echo "::add-mask::$_swid_lower"
+            echo "::add-mask::{$_swid_upper}"
+            echo "::add-mask::{$_swid_lower}"
+        fi
+    fi
+fi
+
 case "${1:-}" in
     "7 6 * * *" | waivers)  JOB=(waivers.py --email --rate-shadow) ;;
     "5 9 * * *" | lineup)   JOB=(lineup.py) ;;
@@ -75,6 +98,7 @@ fi
 
 mkdir -p "$STATE/logs" "$STATE/cache"
 cp -R logs/. "$STATE/logs/"
+rm -f "$STATE/logs/claim_probe.log"
 for kept in "${KEPT[@]}"; do
     if [ -f "$kept" ]; then cp "$kept" "$STATE/$kept"; fi
 done

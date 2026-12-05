@@ -48,6 +48,17 @@ def settings():
     return "all set"
 
 
+def env_permissions(path=None):
+    """Warn if a local .env file is readable by group or other users."""
+    env_file = Path(path) if path is not None else Path(__file__).with_name(".env")
+    if not env_file.exists():
+        return "no local .env (using environment)"
+    mode = env_file.stat().st_mode & 0o777
+    if mode & 0o077:
+        raise RuntimeError(f"{env_file.name} is mode {mode:04o} (group/world-readable); run: chmod 600 {env_file.name}")
+    return f"{env_file.name} is mode {mode:04o}"
+
+
 def espn_reads(espn, found):
     league = espn.league("mSettings", "mTeam")
     team = espn.my_team(league["teams"])
@@ -112,6 +123,7 @@ def main():
     print(f"Hosted check, {datetime.now():%a %b %d %H:%M} local time ({time.tzname[0]}), Python {sys.version.split()[0]}\n")
     results, found = [], {}
     check("settings from .env or secrets", settings, results)
+    check(".env file permissions", env_permissions, results, essential=False)
     espn = ESPN.from_env() if all(os.getenv(key) for key in ("LEAGUE_ID", "ESPN_S2", "SWID")) else None
     if espn:
         check("ESPN: league and your team", lambda: espn_reads(espn, found), results)

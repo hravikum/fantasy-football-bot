@@ -25,6 +25,7 @@ It reads two keys, from .env or the environment:
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -72,11 +73,21 @@ def job(title, name, wdays, hours, minutes, token):
     }
 
 
+def _redact(text, *secrets):
+    """Keep API keys and Bearer tokens out of error output even if an API echoes the request."""
+    clean = re.sub(r"(?i)bearer\s+\S+", "Bearer <redacted>", text)
+    for secret in secrets:
+        if secret:
+            clean = clean.replace(secret, "<redacted>")
+    return clean
+
+
 def cronjob(method, path, key, body=None):
     response = requests.request(method, CRONJOB + path, json=body, timeout=30,
                                 headers={"Authorization": f"Bearer {key}"})
     if response.status_code != 200:
-        sys.exit(f"cron-job.org {method} {path} answered {response.status_code}: {response.text[:300]}")
+        detail = _redact(response.text[:300], key, os.getenv("GITHUB_DISPATCH_TOKEN"))
+        sys.exit(f"cron-job.org {method} {path} answered {response.status_code}: {detail}")
     return response.json()
 
 

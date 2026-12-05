@@ -134,6 +134,29 @@ def test_pause_says_so_when_there_is_nothing_to_pause():
             assert expected in str(stop), stop
 
 
+def test_cronjob_error_redacts_api_keys_and_bearer_tokens():
+    class BadReply:
+        status_code = 422
+        text = 'invalid header: Bearer ghp_secret123 and key=cron_secret_999'
+
+    saved_req = timers.requests.request
+    saved_tok = os.environ.get("GITHUB_DISPATCH_TOKEN")
+    timers.requests.request = lambda *a, **k: BadReply()
+    os.environ["GITHUB_DISPATCH_TOKEN"] = "ghp_secret123"
+    try:
+        try:
+            timers.cronjob("PUT", "/jobs", "cron_secret_999", {"job": {}})
+            raise AssertionError("expected SystemExit on non-200")
+        except SystemExit as err:
+            message = str(err)
+            assert "ghp_secret123" not in message and "cron_secret_999" not in message, message
+            assert "Bearer <redacted>" in message and "<redacted>" in message
+    finally:
+        timers.requests.request = saved_req
+        os.environ.pop("GITHUB_DISPATCH_TOKEN", None) if saved_tok is None else os.environ.update(
+            GITHUB_DISPATCH_TOKEN=saved_tok)
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

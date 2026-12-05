@@ -27,8 +27,12 @@ export default {
     if (!(await fromSlack(request, body, env.SLACK_SIGNING_SECRET))) {
       return new Response("bad signature", { status: 401 });
     }
-    const payload = JSON.parse(new URLSearchParams(body).get("payload") || "{}");
-    if (!payload.user || payload.user.id !== env.SLACK_USER_ID) {
+    const payload = parseObject(new URLSearchParams(body).get("payload"));
+    if (!payload) {
+      return new Response("bad payload", { status: 400 });
+    }
+    if (!env.SLACK_USER_ID || !payload.user || typeof payload.user.id !== "string"
+        || payload.user.id !== env.SLACK_USER_ID) {
       return ok();
     }
     if (payload.type === "block_actions") {
@@ -48,7 +52,11 @@ export default {
 export async function fromSlack(request, body, secret, now = Date.now()) {
   const time = request.headers.get("x-slack-request-timestamp");
   const signature = request.headers.get("x-slack-signature") || "";
-  if (!secret || !time || Math.abs(now / 1000 - Number(time)) > MAX_AGE) {
+  if (!secret || !time || !/^\d+$/.test(time) || !signature.startsWith("v0=")) {
+    return false;
+  }
+  const seconds = Number(time);
+  if (!Number.isSafeInteger(seconds) || Math.abs(now / 1000 - seconds) > MAX_AGE) {
     return false;
   }
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
@@ -56,6 +64,18 @@ export async function fromSlack(request, body, secret, now = Date.now()) {
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`v0:${time}:${body}`));
   const expected = "v0=" + [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return sameText(expected, signature);
+}
+
+function parseObject(text) {
+  if (typeof text !== "string" || !text) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function sameText(a, b) {
@@ -88,10 +108,19 @@ async function tapped(payload, env, ctx) {
     return ok();
   }
   const where = whereFrom(payload);
-  if (action.action_id === "cancel") {   // Slack has already asked "Cancel this claim?"
-    return cancel(JSON.parse(action.value), where, env, ctx);
+  const data = parseObject(action.value);
+  if (!data) {
+    console.log(`invalid action value for ${action.action_id}`);
+    return ok();
   }
-  const view = forms[action.action_id](JSON.parse(action.value), where);
+  if (action.action_id === "cancel") {   // Slack has already asked "Cancel this claim?"
+    if (!data.a || !Number.isInteger(data.b) || data.b < 0) {
+      console.log("invalid cancel payload");
+      return ok();
+    }
+    return cancel(data, where, env, ctx);
+  }
+  const view = forms[action.action_id](data, where);
   const answer = await slack("views.open", { trigger_id: payload.trigger_id, view }, env);
   if (!answer.ok) {
     console.log(`views.open failed: ${answer.error}`);
@@ -164,9 +193,13 @@ export function changeForm(claim, where) {
 }
 
 async function submitChange(payload, env, ctx) {
-  const form = JSON.parse(payload.view.private_metadata);
-  const amount = Number(payload.view.state.values.amount.amount.value);
-  if (!Number.isInteger(amount) || amount < 0 || amount > form.f) {
+  const form = parseObject(payload.view && payload.view.private_metadata);
+  if (!form || !form.a || !Number.isInteger(form.f) || form.f < 0 || !Number.isInteger(form.b)) {
+    return errors({ amount: "This form is out of date. Close it and tap Change bid again." });
+  }
+  const rawAmount = payload.view.state?.values?.amount?.amount?.value;
+  const amount = Number(rawAmount);
+  if (rawAmount === undefined || rawAmount === "" || !Number.isInteger(amount) || amount < 0 || amount > form.f) {
     return errors({ amount: `A whole number of dollars from 0 to ${form.f}.` });
   }
   if (amount === form.b) {
@@ -203,14 +236,21 @@ async function say(channel, ts, text, env, ctx) {
 }
 
 async function submit(payload, env, ctx) {
-  const form = JSON.parse(payload.view.private_metadata);
-  const values = payload.view.state.values;
-  const amount = Number(values.amount.amount.value);
-  if (!Number.isInteger(amount) || amount < 0 || amount > form.f) {
+  const form = parseObject(payload.view && payload.view.private_metadata);
+  if (!form || !Number.isInteger(form.p) || !Number.isInteger(form.f) || form.f < 0) {
+    return errors({ amount: "This form is out of date. Close it and tap Bid again." });
+  }
+  const values = payload.view.state?.values || {};
+  const rawAmount = values.amount?.amount?.value;
+  const amount = Number(rawAmount);
+  if (rawAmount === undefined || rawAmount === "" || !Number.isInteger(amount) || amount < 0 || amount > form.f) {
     return errors({ amount: `A whole number of dollars from 0 to ${form.f}.` });
   }
-  const chosen = values.drop.drop.selected_option;
+  const chosen = values.drop?.drop?.selected_option;
   const drop = chosen && chosen.value !== "none" ? Number(chosen.value) : null;
+  if (drop !== null && !Number.isInteger(drop)) {
+    return errors({ drop: "Pick a valid player to drop." });
+  }
   const dropName = drop === null ? null : chosen.text.text;
   const args = { player: form.p, name: form.n, bid: amount, drop, drop_name: dropName, ts: form.ts };
   const started = await startClaim(args, env);

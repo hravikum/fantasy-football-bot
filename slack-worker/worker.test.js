@@ -58,15 +58,38 @@ const tests = {
   async "only Slack's signed, recent requests get through"() {
     assert.equal((await worker.fetch(signed(tap(), { secret: "wrong" }), ENV)).status, 401);
     assert.equal((await worker.fetch(signed(tap(), { time: Math.floor(Date.now() / 1000) - 600 }), ENV)).status, 401);
+    for (const badTime of ["NaN", "abc", "", " ", "1700000000 ", "-1", "1e999", "1700000000.5"]) {
+      assert.equal((await worker.fetch(signed(tap(), { time: badTime }), ENV)).status, 401,
+        `non-numeric timestamp ${JSON.stringify(badTime)} must be refused`);
+    }
     const request = signed(tap());
     assert.equal(await fromSlack(request, await request.clone().text(), "shh"), true);
     assert.equal((await worker.fetch(new Request("https://x.example/"), ENV)).status, 200, "a browser visit is fine");
     assert.equal(sent.length, 0);
   },
 
-  async "a tap from anyone but you does nothing"() {
-    const response = await worker.fetch(signed(tap("U0SOMEONE")), ENV);
-    assert.equal(response.status, 200);
+  async "a tap from anyone but you, or with SLACK_USER_ID unset, does nothing"() {
+    assert.equal((await worker.fetch(signed(tap("U0SOMEONE")), ENV)).status, 200);
+    assert.equal((await worker.fetch(signed({ ...tap(), user: {} }), { ...ENV, SLACK_USER_ID: undefined })).status, 200);
+    assert.equal((await worker.fetch(signed(tap("")), { ...ENV, SLACK_USER_ID: "" })).status, 200);
+    assert.equal((await worker.fetch(signed(tap()), { ...ENV, SLACK_USER_ID: undefined })).status, 200);
+    assert.equal(sent.length, 0);
+  },
+
+  async "malformed payload or action JSON returns cleanly without crashing"() {
+    const time = Math.floor(Date.now() / 1000);
+    const badBody = new URLSearchParams({ payload: "{not json" }).toString();
+    const sig = "v0=" + createHmac("sha256", "shh").update(`v0:${time}:${badBody}`).digest("hex");
+    const req = new Request("https://fantasy-bot.example.workers.dev/", { method: "POST", body: badBody,
+      headers: { "x-slack-request-timestamp": String(time), "x-slack-signature": sig } });
+    assert.equal((await worker.fetch(req, ENV)).status, 400);
+
+    const badTap = { ...tap(), actions: [{ action_id: "bid", value: "{bad" }] };
+    assert.equal((await worker.fetch(signed(badTap), ENV)).status, 200);
+
+    const badSubmit = { ...submission(5), view: { ...submission(5).view, private_metadata: "{bad" } };
+    const submitResp = await (await worker.fetch(signed(badSubmit), ENV)).json();
+    assert.equal(submitResp.response_action, "errors");
     assert.equal(sent.length, 0);
   },
 
