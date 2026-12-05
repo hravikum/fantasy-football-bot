@@ -260,6 +260,17 @@ def test_a_quiet_week_shows_no_block():
     assert "Next man up" not in waivers.build_report(context) and "Next man up" not in waivers.build_html(context)
 
 
+def test_finished_weeks_handles_timezone_aware_utc_kickoffs_with_naive_or_aware_now():
+    from datetime import timezone
+    kickoff = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    byes = {1: {5}, 2: set()}
+    games = {1: (2, kickoff), 2: (1, kickoff + timedelta(hours=3))}
+    done = roles.finished_weeks(14, byes, games, kickoff + timedelta(hours=6))
+    assert 14 in done[1] and 14 not in done[2] and 5 not in done[1]
+    # Passing naive datetime.now() against aware UTC games must also never raise TypeError.
+    roles.finished_weeks(14, byes, games, datetime.now())
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

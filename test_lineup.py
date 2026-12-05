@@ -672,6 +672,19 @@ def test_a_message_that_didnt_go_out_is_tried_again():
         lineup.mailer.send = real
 
 
+def test_locked_healthy_player_on_ir_does_not_cause_double_ir_assignment():
+    # Healthy player on IR whose Thursday game already kicked off (locked=True) occupies the only IR slot,
+    # so another OUT bench player must stay on BENCH rather than double-assigning slot IR.
+    roster = full_roster(
+        healed_ir=player("WR", IR, 12.0, status="ACTIVE", locked=True),
+        hurt_bench=player("RB", BENCH, 0.0, status="OUT", locked=False),
+    )
+    target, blocked = plan(list(roster.values()), SLOTS, GAMES)
+    on_ir = [pid for pid, slot in target.items() if slot == IR]
+    assert on_ir == [roster["healed_ir"]["id"]], f"expected exactly 1 player on IR, got {on_ir}"
+    assert target[roster["hurt_bench"]["id"]] == BENCH
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_")]
     failures = 0

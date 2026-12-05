@@ -290,6 +290,19 @@ def test_report_failure_does_not_suppress_when_alert_delivery_fails():
     assert calls == ["fail", "ok"]
 
 
+def test_settle_handles_over_capacity_roster_with_no_bench_players():
+    # Zero bench slots and 1 player over capacity: settle() must not raise ValueError on empty BENCH.
+    no_bench = {**SLOTS, BENCH: 0}
+    base = {k: v for k, v in full_roster().items() if v["slot"] != BENCH}   # 10 starters, 0 bench
+    extra = player("WR", BENCH, 4.0, season=50.0)
+    ctx = context(base, base)
+    ctx["slot_counts"] = no_bench
+    ctx["replacement"] = trades.replacement_level(ctx["pool"])
+    ctx["horizon"] = trades.schedule_ahead(ctx["games"], ctx["byes"], ctx["week"], final_week=ctx["last_week"])
+    settled, dropped, added = trades.settle(list(base.values()) + [extra], ctx)
+    assert len(settled) == 10 and len(dropped) == 1 and added == []
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

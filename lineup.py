@@ -69,8 +69,8 @@ def plan(players, slot_counts, games):
     starting = {s: n for s, n in slot_counts.items() if n and s not in (BENCH, IR)}
     capacity = sum(starting.values()) + slot_counts.get(BENCH, 0)
 
-    # IR first: who stays, who gets stashed, who has to come back.
-    stays = [p for p in players if p["slot"] == IR and p["injury_status"] in IR_MAY_STAY]
+    # IR first: who stays (including locked healthy players on IR), who gets stashed, who has to come back.
+    stays = [p for p in players if p["slot"] == IR and (p["locked"] or p["injury_status"] in IR_MAY_STAY)]
     room = slot_counts.get(IR, 0) - len(stays)
     candidates = sorted((p for p in players if p["slot"] != IR and not p["locked"]
                          and p["injury_status"] in IR_ELIGIBLE),
@@ -99,7 +99,7 @@ def plan(players, slot_counts, games):
     available = sorted((p for p in active if p["id"] not in lineup),
                        key=lambda p: (-expected_points(p, games), p["slot"] in (BENCH, IR)))
     for slot in sorted(starting, key=lambda s: sum(1 for p in players if s in p["eligible_slots"])):
-        for _ in range(starting[slot]):
+        for _ in range(max(starting[slot], 0)):
             pick = next((p for p in available if slot in p["eligible_slots"]), None)
             if pick is None:
                 break

@@ -273,11 +273,12 @@ def describe(model, facts):
     names, me = facts["names"], facts["me"]
     odds, matchup = model.run(watch=me)
     left = facts["left"]
+    if not left:
+        return "\n".join([f"Odds for the rest of the regular season, {datetime.now():%a %b %d %I:%M %p}", "",
+                          "The regular season is over."])
     span = f"week {min(left)}" if len(left) == 1 else f"weeks {min(left)}-{max(left)}"
     lines = [f"Odds for the rest of the regular season, {datetime.now():%a %b %d %I:%M %p} "
              f"({span} left; {len(model.draws):,} simulations)", ""]
-    if not left:
-        return "\n".join(lines + ["The regular season is over."])
     mine = odds[me]
     lines.append(f"Your chance of finishing last: {mine[0]:.0%}    of a playoff spot: {mine[1]:.0%}")
     racing = sorted((t for t in model.teams if t != me and odds[t][0] >= 0.02), key=lambda t: -odds[t][0])

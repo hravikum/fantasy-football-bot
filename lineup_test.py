@@ -68,10 +68,12 @@ def collect(espn):
 
 
 def _season_projection(card, season):
-    """ESPN's season projection from a player card, for a roster row that came without one."""
-    return next((line.get("appliedTotal") for line in card.get("stats", [])
-                 if line.get("seasonId") == season and line.get("scoringPeriodId") == 0
-                 and line.get("statSourceId") == 1), None)
+    """ESPN's full-season projection from a player card, ignoring split-2 partial lines."""
+    lines = [line for line in card.get("stats", [])
+             if line.get("seasonId") == season and line.get("scoringPeriodId") == 0
+             and line.get("statSourceId") == 1 and line.get("statSplitTypeId") != 2]
+    chosen = next((line for line in lines if line.get("statSplitTypeId") == 0), lines[0] if lines else None)
+    return chosen.get("appliedTotal") if chosen is not None else None
 
 
 def available(row):

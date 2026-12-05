@@ -131,11 +131,13 @@ def record(espn, league, team_id, roster, pool, cards, slot_counts, games, byes,
     everyone = [p for players in rivals.values() for p in players]
     cards = {**cards, **values.attach(espn, everyone, week)}
     rated = rates.attach(roster + pool + everyone, cards, espn.season, week, data)
-    new = waivers.score_pool(rates.by_rate(roster), rates.by_rate(pool), slot_counts, games, byes, week)
+    final_week = (league.get("status") or {}).get("finalScoringPeriod") or None
+    new = waivers.score_pool(rates.by_rate(roster), rates.by_rate(pool), slot_counts, games, byes, week,
+                             final_week=final_week)
 
     schedule = espn.league("mMatchupScore").get("schedule", [])
     sd = wins.spread(schedule)
-    horizon = waivers.schedule_ahead(games, byes, week)
+    horizon = waivers.schedule_ahead(games, byes, week, final_week=final_week)
     settings = league["settings"]["scheduleSettings"]
     versions = (("now", roster, rivals, current),
                 ("new", rates.by_rate(roster), {team: rates.by_rate(p) for team, p in rivals.items()}, new))

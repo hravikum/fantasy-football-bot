@@ -189,6 +189,13 @@ def test_the_report_from_end_to_end():
     assert result[4][0] > result[1][0], "the 0-4 team with a 1-point quarterback is the likeliest last"
 
 
+def test_describe_does_not_crash_when_regular_season_is_over():
+    model = odds.Model([1, 2], {1: (10.0, 1200.0), 2: (4.0, 900.0)}, {}, {}, {}, 25.0, False, None, 1, sims=10)
+    facts = {"names": {1: "A", 2: "B"}, "me": 1, "left": {}}
+    text = odds.describe(model, facts)
+    assert "The regular season is over." in text
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

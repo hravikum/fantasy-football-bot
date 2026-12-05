@@ -1687,6 +1687,72 @@ def test_slack_layout_never_exceeds_fifty_blocks_and_preserves_buttons():
         del os.environ["SLACK_BUTTONS"]
 
 
+def test_lock_started_handles_timezone_aware_utc_kickoffs_with_naive_or_aware_now():
+    from datetime import datetime, timedelta, timezone
+    started = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    later = started + timedelta(hours=3)
+    pool = [{"id": 1, "pro_team": 1}, {"id": 2, "pro_team": 2}, {"id": 3, "pro_team": 3}]
+    games = {1: (99, started), 2: (99, later)}
+    waivers.lock_started(pool, games, started + timedelta(minutes=10))
+    assert pool[0]["locked"] is True and pool[1]["locked"] is False and pool[2]["locked"] is False
+    # Also verify naive now against aware UTC kickoffs never raises TypeError.
+    waivers.lock_started(pool, games, datetime.now())
+
+
+def test_playoff_horizon_caps_at_final_week_and_scales_season_gain():
+    games = {t: (99, None) for t in range(1, 35)}
+    byes = {t: set() for t in range(1, 35)}
+    assert [w for w, _ in waivers.schedule_ahead(games, byes, 14, final_week=17)] == [14, 15, 16, 17]
+    assert [w for w, _ in waivers.schedule_ahead(games, byes, 16, final_week=17)] == [16, 17]
+    assert [w for w, _ in waivers.schedule_ahead(games, byes, 17, final_week=17)] == [17]
+
+    roster = list(spread(full_roster()).values())
+    upgrade = on_team(free_agent("WR", 18.0, season=255.0), 30)   # +34+ full-season pace over WR2
+    wk17 = waivers.score_pool(roster, [upgrade], SLOTS, games, byes, week=17, final_week=17)[0]
+    assert len(wk17["by_week"]) == 1 and wk17["season_gain"] == 0, "Championship week sets season_gain=0"
+    wk15 = waivers.score_pool(roster, [upgrade], SLOTS, games, byes, week=15, final_week=17)[0]
+    uncapped = waivers.score_pool(roster, [upgrade], SLOTS, games, byes, week=15)[0]
+    assert len(wk15["by_week"]) == 3 and 0 < wk15["season_gain"] < uncapped["season_gain"]
+
+
+def test_drop_for_never_drops_locked_starter_ir_player_or_best_keeper_and_soft_protects_secondary_keepers():
+    # 1. Locked starting kicker must not be dropped (and must not drop a skill player for a second kicker).
+    roster = spread(full_roster())
+    roster["k"]["locked"] = True
+    horizon = waivers.schedule_ahead(GAMES, {}, 12, final_week=17)
+    fa_k = on_team(free_agent("K", 11.0, season=140.0), 30)
+    assert waivers.drop_for(fa_k, list(roster.values()), SLOTS, horizon, 12, WIRE) is None
+
+    # 2. An IR defense is never dropped to free an active roster spot.
+    roster_ir = spread(full_roster(ir_dst=player("D/ST", IR, 0.0, status="OUT", season=10.0)))
+    roster_ir["dst"]["locked"] = True
+    fa_dst = on_team(free_agent("D/ST", 10.0, season=120.0), 30)
+    assert waivers.drop_for(fa_dst, list(roster_ir.values()), SLOTS, horizon, 12, WIRE) is None
+
+    # 3. Hard-protect #1 keeper and soft-protect secondary positive-surplus keepers behind non-keepers.
+    r = spread(full_roster(
+        bench_rb=player("RB", BENCH, 2.0, season=30.0),   # cheapest by season_pace, but #1 keeper!
+        bench_wr=player("WR", BENCH, 5.0, season=60.0),   # secondary keeper
+        bench_te=player("TE", BENCH, 7.0, season=80.0),   # non-keeper (higher season_pace than both keepers)
+    ))
+    r["bench_rb"]["keeper"] = {"surplus": 2500.0, "cost_round": 9, "worth_round": 2, "rank": 20, "value": 4500.0, "age": 22}
+    r["bench_wr"]["keeper"] = {"surplus": 400.0, "cost_round": 9, "worth_round": 7, "rank": 90, "value": 2400.0, "age": 23}
+    r["bench_te"]["keeper"] = None
+    players_list = list(r.values())
+    target, _ = waivers.plan(players_list, SLOTS, GAMES)
+    drops = waivers.drop_candidates(players_list, target, SLOTS, horizon, 12, WIRE, count=3)
+    assert [p["id"] for p in drops][:2] == [r["bench_te"]["id"], r["bench_wr"]["id"]], \
+        "non-keeper dropped before secondary keeper"
+    assert r["bench_rb"]["id"] not in [p["id"] for p in drops], "#1 best keeper is hard-protected"
+
+    # When only #1 keeper is on the bench, drop_candidates/drop_for returns empty/None rather than cutting him.
+    only_best = spread(full_roster(bench_rb=r["bench_rb"]))
+    del only_best["bench_wr"]
+    ob_list = list(only_best.values())
+    ob_target, _ = waivers.plan(ob_list, SLOTS, GAMES)
+    assert waivers.drop_candidates(ob_list, ob_target, SLOTS, horizon, 12, WIRE) == []
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

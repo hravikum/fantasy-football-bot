@@ -20,6 +20,7 @@ past seasons.
 """
 from datetime import timedelta
 
+from espn import as_utc
 from lineup import CANT_PLAY
 
 BEFORE = 3              # games before the latest that define a player's usual workload
@@ -49,10 +50,11 @@ def finished_weeks(week, byes, games, now):
     ESPN.pro_games give them. This week counts once the team's game is over, which is what lets a
     Monday morning see Sunday."""
     teams = {}
+    now_utc = as_utc(now)
     for team, off in byes.items():
         done = [played for played in range(1, week) if played not in off]
         game = games.get(team)
-        if game and game[1] and game[1] + GAME_OVER < now:
+        if game and game[1] and as_utc(game[1]) + GAME_OVER < now_utc:
             done.append(week)
         teams[team] = done
     return teams

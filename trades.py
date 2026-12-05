@@ -83,14 +83,23 @@ def settle(roster, ctx):
         if active > capacity:
             spare = drop_candidates(roster, target, ctx["slot_counts"], ctx["horizon"], ctx["week"],
                                     ctx["replacement"], count=1)
-            cut = spare[0] if spare else min((p for p in roster if target[p["id"]] == BENCH),
-                                             key=lambda p: surplus(p, ctx["replacement"]))
+            if spare:
+                cut = spare[0]
+            else:
+                cut = min((p for p in roster if target[p["id"]] == BENCH),
+                          key=lambda p: surplus(p, ctx["replacement"]), default=None)
+                if cut is None:
+                    cut = min((p for p in roster if target[p["id"]] != IR),
+                              key=lambda p: surplus(p, ctx["replacement"]), default=None)
+                if cut is None:
+                    return roster, dropped, added
             roster = [p for p in roster if p["id"] != cut["id"]]
             dropped.append(cut)
         elif active < capacity:
             taken = {p["id"] for p in roster}
             ranked = score_pool(roster, [f for f in ctx["pool"] if f["id"] not in taken],
-                                ctx["slot_counts"], ctx["games"], ctx["byes"], ctx["week"])
+                                ctx["slot_counts"], ctx["games"], ctx["byes"], ctx["week"],
+                                final_week=ctx.get("last_week"))
             useful = [c for c in ranked if c["ahead_gain"] > 0 or c["season_gain"] > 0]
             if not useful:
                 return roster, dropped, added
@@ -129,7 +138,7 @@ def side(roster, outgoing, incoming, ctx):
 def analyze(ctx, partner, give, get):
     """Both teams, week by week, with and without the trade. give and get are player ids."""
     ctx = dict(ctx, replacement=replacement_level(ctx["pool"]),
-               horizon=schedule_ahead(ctx["games"], ctx["byes"], ctx["week"]),
+               horizon=schedule_ahead(ctx["games"], ctx["byes"], ctx["week"], final_week=ctx.get("last_week")),
                weeks=schedule_ahead(ctx["games"], ctx["byes"], ctx["week"],
                                     lookahead=max(ctx["last_week"] - ctx["week"], 0)))
     mine, theirs = ctx["rosters"][ctx["me"]], ctx["rosters"][partner]

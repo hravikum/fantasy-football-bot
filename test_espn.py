@@ -107,6 +107,29 @@ def test_set_slots_and_claim_require_ownership_and_send_site_headers_without_bli
         assert len(espn.session.posts) == 1 and espn.session.posts[0][2] == SITE_HEADERS
 
 
+def test_parse_roster_entry_ignores_split_2_season_projection_even_when_listed_first():
+    from espn import parse_roster_entry
+    entry = {
+        "lineupSlotId": BENCH,
+        "playerPoolEntry": {
+            "lineupLocked": False,
+            "player": {
+                "id": 999, "fullName": "Split Test", "eligibleSlots": [4, 23, 20], "proTeamId": 1,
+                "stats": [
+                    {"seasonId": 2026, "scoringPeriodId": 0, "statSourceId": 1, "statSplitTypeId": 2, "appliedTotal": 85.0},
+                    {"seasonId": 2026, "scoringPeriodId": 0, "statSourceId": 1, "statSplitTypeId": 0, "appliedTotal": 220.0},
+                ],
+            },
+        },
+    }
+    parsed = parse_roster_entry(entry, week=12, season=2026)
+    assert parsed["season_projection"] == 220.0
+
+    # If ONLY split 2 exists, season_projection must be None rather than a partial-season split.
+    entry["playerPoolEntry"]["player"]["stats"] = [entry["playerPoolEntry"]["player"]["stats"][0]]
+    assert parse_roster_entry(entry, week=12, season=2026)["season_projection"] is None
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0
