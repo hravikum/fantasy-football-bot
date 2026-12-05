@@ -44,8 +44,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -r requirements.txt
-      - run: bash hosted_run.sh "$JOB"
+      - id: precheck
+        if: inputs.job == 'gameday'
+        run: bash hosted_run.sh --precheck "$JOB"
+      - if: steps.precheck.outputs.skip != 'true'
+        run: pip install -r requirements.txt
+      - if: steps.precheck.outputs.skip != 'true'
+        run: bash hosted_run.sh "$JOB"
         env:
           LEAGUE_ID: ${{ secrets.LEAGUE_ID }}
           ESPN_S2: ${{ secrets.ESPN_S2 }}

@@ -20,7 +20,7 @@ def test_every_timer_asks_for_a_job_the_workflow_and_hosted_run_know():
     for each in _jobs():
         name = json.loads(each["extendedData"]["body"])["inputs"]["job"]
         assert name in [o.strip() for o in offered.split(",")], f"bot.yml's Run workflow doesn't offer {name}"
-        assert f"| {name})" in known, f"hosted_run.sh has no case for {name}"
+        assert re.search(rf"^\s*{re.escape(name)}\)", known, re.M), f"hosted_run.sh has no case for {name}"
 
 
 def test_a_timer_starts_bot_yml_on_main_in_eastern_time():
@@ -33,6 +33,8 @@ def test_a_timer_starts_bot_yml_on_main_in_eastern_time():
     assert (waivers["schedule"]["hours"], waivers["schedule"]["minutes"]) == ([6], [7])
     sunday = next(j for j in _jobs() if j["title"].endswith("Sunday"))
     assert sunday["schedule"]["wdays"] == [0] and sunday["schedule"]["hours"] == list(range(7, 21))
+    monday = next(j for j in _jobs() if j["title"].endswith("Monday night"))
+    assert monday["schedule"]["wdays"] == [1] and monday["schedule"]["hours"] == list(range(17, 22))
     assert all(j["title"].startswith(timers.TITLE) for j in _jobs())
     assert len({j["title"] for j in _jobs()}) == len(timers.TIMERS), "titles are how a rerun finds its jobs"
 

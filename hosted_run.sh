@@ -6,10 +6,59 @@
 # job through run.sh, and saves whatever changed. Until the repository variable BOT_LIVE is "true",
 # a run is a shadow: no email goes out and no lineup is changed, so it can run beside the Mac.
 #
-# Usage: hosted_run.sh <schedule or job>     the cron line that fired, or waivers|lineup|gameday|trades|claim
+# Usage: hosted_run.sh [--precheck] <job>     waivers|lineup|gameday|trades|claim
+# (--precheck: stdlib-only check for gameday before pip install; writes skip=true|false to GITHUB_OUTPUT)
 # (claim: a bid from Slack's Bid button, which the Worker passes in CLAIM_ARGS)
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
+
+gameday_is_noop() {
+    # Returns 0 (skip) only when kickoffs.json is fresh (<= 24h) and no NFL game kicks off within 95m.
+    # Uses Python stdlib only so bot.yml can skip pip install on no-op gameday ticks.
+    "${PYTHON:-python}" - "$1" <<'PY'
+import json, sys, time
+from datetime import datetime, timedelta, timezone
+
+try:
+    raw = json.loads(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+if not isinstance(raw, dict) or not isinstance(raw.get("kickoffs"), list):
+    sys.exit(1)
+fetched_at = raw.get("fetched_at")
+if not isinstance(fetched_at, (int, float)) or time.time() - float(fetched_at) > 24 * 3600:
+    sys.exit(1)
+now = datetime.now(timezone.utc)
+window = now + timedelta(minutes=95)
+for item in raw["kickoffs"]:
+    try:
+        kickoff = datetime.fromisoformat(item)
+    except (TypeError, ValueError):
+        sys.exit(1)
+    if kickoff.tzinfo is None:
+        kickoff = kickoff.astimezone(timezone.utc)
+    else:
+        kickoff = kickoff.astimezone(timezone.utc)
+    if now < kickoff <= window:
+        sys.exit(1)
+sys.exit(0)
+PY
+}
+
+if [ "${1:-}" = "--precheck" ]; then
+    SKIP="false"
+    if [ "${2:-}" = "gameday" ] && git fetch -q --depth=1 origin bot-state 2>/dev/null; then
+        KICKOFFS_JSON="$(git show FETCH_HEAD:cache/kickoffs.json 2>/dev/null || true)"
+        if [ -n "$KICKOFFS_JSON" ] && gameday_is_noop "$KICKOFFS_JSON"; then
+            SKIP="true"
+            echo "No NFL game kicks off within 95 minutes (kickoffs.json is fresh); skipping pip install and run."
+        fi
+    fi
+    if [ -n "${GITHUB_OUTPUT:-}" ]; then
+        echo "skip=$SKIP" >>"$GITHUB_OUTPUT"
+    fi
+    exit 0
+fi
 
 # GitHub masks raw secret values, not normalized copies (space-stripped Gmail app passwords or
 # braceless/case-folded SWIDs) that Python derives at runtime.
@@ -35,12 +84,12 @@ if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
 fi
 
 case "${1:-}" in
-    "7 6 * * *" | waivers)  JOB=(waivers.py --email --rate-shadow) ;;
-    "5 9 * * *" | lineup)   JOB=(lineup.py) ;;
-    "2,17,32,47 "* | gameday) JOB=(lineup.py --near-kickoff) ;;
-    "3 8,23 * * *" | trades) JOB=(trades.py --watch) ;;
-    claim) JOB=(claim.py) ;;
-    *) echo "No job for '${1:-}'. The schedules in bot.yml and this list have to match." >&2; exit 2 ;;
+    waivers) JOB=(waivers.py --email --rate-shadow) ;;
+    lineup)  JOB=(lineup.py) ;;
+    gameday) JOB=(lineup.py --near-kickoff) ;;
+    trades)  JOB=(trades.py --watch) ;;
+    claim)   JOB=(claim.py) ;;
+    *) echo "No job for '${1:-}'. Expected one of: waivers, lineup, gameday, trades, claim." >&2; exit 2 ;;
 esac
 if [ "${BOT_LIVE:-}" = "true" ]; then
     if [ "${JOB[0]}" = "lineup.py" ] || [ "${JOB[0]}" = "claim.py" ]; then JOB+=(--live); fi
@@ -100,6 +149,11 @@ if [ -d "$STATE/logs" ]; then cp -R "$STATE/logs/." logs/; fi
 for kept in "${KEPT[@]}"; do
     if [ -f "$STATE/$kept" ]; then cp "$STATE/$kept" "$kept"; fi
 done
+
+if [ "${1:-}" = "gameday" ] && [ -f cache/kickoffs.json ] && gameday_is_noop "$(cat cache/kickoffs.json)"; then
+    echo "No NFL game kicks off within 95 minutes (kickoffs.json is fresh); skipping season.py and lineup check."
+    exit 0
+fi
 
 LOG="logs/$(date +%Y-%m).log"
 BEFORE=0

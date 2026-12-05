@@ -12,7 +12,8 @@ fi
 SEED="$(mktemp -d)"
 mkdir -p "$SEED/logs" "$SEED/cache"
 if [ -d logs ]; then cp -R logs/. "$SEED/logs/"; fi
-for kept in cache/trades_seen.json cache/trades_failed_on.txt cache/kickoffs.json; do
+rm -f "$SEED/logs/claim_probe.log"
+for kept in cache/trades_seen.json cache/trades_failed_on.txt cache/kickoffs.json cache/needs_you.json cache/season_over.json; do
     if [ -f "$kept" ]; then cp "$kept" "$SEED/$kept"; fi
 done
 cd "$SEED"

@@ -201,6 +201,68 @@ def test_hosted_run_masks_derived_secrets_and_excludes_claim_probe_log():
         assert any(f.startswith("logs/") and f.endswith(".log") for f in files), files
 
 
+def test_hosted_run_gameday_precheck_skips_only_when_kickoffs_fresh_and_no_game_soon():
+    import json
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        remote = tmp_path / "origin.git"
+        work = tmp_path / "repo"
+        state_seed = tmp_path / "seed"
+        runner_temp = tmp_path / "runner_temp"
+        runner_temp.mkdir()
+
+        assert _run(["git", "init", "--bare", str(remote)], cwd=tmp_path).returncode == 0
+        assert _run(["git", "clone", str(remote), str(work)], cwd=tmp_path).returncode == 0
+        shutil.copy(ROOT / "hosted_run.sh", work / "hosted_run.sh")
+        shutil.copy(ROOT / "run.sh", work / "run.sh")
+        (work / "socket.py").write_text("def getaddrinfo(*a, **k): return []\n")
+        (work / "season.py").write_text("raise AssertionError('season.py should not run on no-op gameday')\n")
+        (work / "lineup.py").write_text("raise AssertionError('lineup.py should not run on no-op gameday')\n")
+        _run(["git", "add", "-A"], cwd=work)
+        _run(["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "init"], cwd=work)
+        _run(["git", "push", "-u", "origin", "HEAD"], cwd=work)
+
+        def write_bot_state(payload):
+            if state_seed.exists():
+                shutil.rmtree(state_seed)
+            state_seed.mkdir()
+            (state_seed / "cache").mkdir()
+            (state_seed / "cache" / "kickoffs.json").write_text(json.dumps(payload))
+            _run(["git", "init"], cwd=state_seed)
+            _run(["git", "checkout", "-b", "bot-state"], cwd=state_seed)
+            _run(["git", "add", "-A"], cwd=state_seed)
+            _run(["git", "-c", "user.name=test", "-c", "user.email=t@e", "commit", "-m", "state"], cwd=state_seed)
+            _run(["git", "push", "-f", str(remote), "bot-state"], cwd=state_seed)
+
+        now = datetime.now(timezone.utc)
+        gh_out = tmp_path / "github_output.txt"
+        env = dict(os.environ, PYTHON=sys.executable, PYTHONPATH=str(work), RUNNER_TEMP=str(runner_temp),
+                   GITHUB_OUTPUT=str(gh_out))
+
+        # 1. Fresh kickoffs.json, next game is 5 hours away -> precheck skips AND standalone gameday skips season.py!
+        write_bot_state({"fetched_at": time.time(), "kickoffs": [(now + timedelta(hours=5)).isoformat()]})
+        gh_out.write_text("")
+        res = _run(["bash", "hosted_run.sh", "--precheck", "gameday"], cwd=work, env=env)
+        assert res.returncode == 0 and "skip=true" in gh_out.read_text(), gh_out.read_text()
+        res_full = _run(["bash", "hosted_run.sh", "gameday"], cwd=work, env=env)
+        assert res_full.returncode == 0 and "skipping season.py" in res_full.stdout, res_full.stdout + res_full.stderr
+
+        # 2. Fresh kickoffs.json, game kicks off in 45 minutes -> precheck does NOT skip.
+        write_bot_state({"fetched_at": time.time(), "kickoffs": [(now + timedelta(minutes=45)).isoformat()]})
+        gh_out.write_text("")
+        res = _run(["bash", "hosted_run.sh", "--precheck", "gameday"], cwd=work, env=env)
+        assert res.returncode == 0 and "skip=false" in gh_out.read_text(), gh_out.read_text()
+
+        # 3. Stale kickoffs.json (> 24h) with no game soon -> precheck does NOT skip so lineup.py refreshes it.
+        write_bot_state({"fetched_at": time.time() - 2 * 86400, "kickoffs": [(now + timedelta(hours=5)).isoformat()]})
+        gh_out.write_text("")
+        res = _run(["bash", "hosted_run.sh", "--precheck", "gameday"], cwd=work, env=env)
+        assert res.returncode == 0 and "skip=false" in gh_out.read_text(), gh_out.read_text()
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

@@ -47,7 +47,7 @@ TIMERS = [
     ("waivers", "waivers", EVERY, [6], [7]),
     ("lineup", "lineup", EVERY, [9], [5]),
     ("game day, Sunday", "gameday", [0], list(range(7, 21)), GAME_DAY),
-    ("game day, Monday night", "gameday", [1], list(range(17, 21)), GAME_DAY),
+    ("game day, Monday night", "gameday", [1], list(range(17, 22)), GAME_DAY),
     ("game day, Thursday to Saturday", "gameday", [4, 5, 6], list(range(11, 21)), GAME_DAY),
     ("trades", "trades", EVERY, [8, 23], [3]),
 ]

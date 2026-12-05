@@ -604,7 +604,8 @@ def test_email_carries_both_a_text_and_an_html_version():
         def send_message(self, message):
             captured["types"] = [p.get_content_type() for p in message.walk()]
             captured["subject"] = message["Subject"]
-    saved_smtp, saved_env = smtplib.SMTP, os.environ.get("GMAIL_APP_PASSWORD")
+    saved_smtp = smtplib.SMTP
+    saved_env = {k: os.environ.get(k) for k in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "SLACK_BOT_TOKEN")}
     smtplib.SMTP = FakeSMTP
     os.environ.update({"GMAIL_ADDRESS": "x@gmail.com", "GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop",
                        "SLACK_BOT_TOKEN": ""})   # set but empty, so a token in .env can't make a test post to Slack
@@ -615,7 +616,11 @@ def test_email_carries_both_a_text_and_an_html_version():
         assert captured["subject"] == "Fantasy Football: subject", "every email carries the filterable prefix"
     finally:
         smtplib.SMTP = saved_smtp
-        os.environ["GMAIL_APP_PASSWORD"] = saved_env or ""
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def test_a_shadow_run_prints_the_subject_and_sends_nothing():
