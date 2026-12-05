@@ -419,3 +419,35 @@ Watch: Carnell Tate would start and is listed QUESTIONABLE
 Watch: David Montgomery would start and is listed QUESTIONABLE
 exit 0
 
+--- 2026-12-05 06:07:14 waivers.py --email --rate-shadow ---
+(rate shadow: 246 backs and receivers rated, expected points through week 13; 158 free agents logged; the top 8 by points agree on 6)
+Waiver report — Sat Dec 05, week 13
+
+Your FAAB: $42 of $100   (minimum bid $0)
+  $8 a week for the 5 weeks of waivers left, this one included; $5 a week spent so far
+Rivals with the most FAAB: $100, $95, $83
+Claims processed: Thu 3:33 AM, Fri 4:00 AM, Sat 3:36 AM
+
+PLAYER               POS   TEAM    OWN%    +/-   SNAP%    WK LEVEL   NOW   5WK  SEASON  BID     DROP FOR HIM
+Nobody on the wire is worth a bid today.
+
+What it has taken to win a claim in this league (bids.py):
+  Backs and receivers after a breakout game, and next men up (23 claims): $8 won half, $18 won three
+    in four, $31 won nine in ten
+  Everyone else at quarterback, back, receiver and tight end (86 claims): $2 won half, $5 won three
+    in four, $12 won nine in ten
+  Kickers and defenses (73 claims): $1 won half, $4 won three in four, $7 won nine in ten
+  For a player who would start for you, the range runs from the bid that won three in four to the
+    one that won nine in ten; for a stash, from half to three in four.
+
+------------------------------------------------------------
+
+The available list is empty—there's nothing on the wire to claim this week, so no bids go out. With a thin 14-team wire and no pending claims to revisit, the only decision is bench management on your own roster, and none of your drop candidates need to go anywhere since there's no replacement to bring in. Holding $42 FAAB with a modest $8/week pace is fine; nothing forces action today. Your bench (Monangai, Young, Douglas, Johnston, Demercado, Shipley) stays as is since there's no free agent to swap in for any of them. No lineup holes this week or flagged for the near term either, so there's no urgency to search further on streaming options. Save the FAAB for when a real opportunity appears on the wire.
+
+WK is ESPN's projection for this week. LEVEL is what he scores a game on this season's
+evidence (values.py), and it is what the weeks after this one are valued at. A dash means
+ESPN's season projection is used as it is: tight ends, kickers and defenses.
+
+Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
+exit 0
+
