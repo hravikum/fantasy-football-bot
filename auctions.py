@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from bids import all_bids, auctions, to_beat
-from espn import ESPN, ESPNError, parse_roster_entry
+from espn import ESPN, ESPNError, as_utc, parse_roster_entry, to_eastern
 from waivers import POOL_LOG, percentile
 
 LOG = Path(__file__).with_name("logs") / "auctions.csv"
@@ -43,8 +43,9 @@ def read_pool(path=None):
 
 def snapshot(auction, pool):
     """The report's last look at him before the run, if it was recent enough to be that run's report."""
+    processed = as_utc(auction["processed"])
     seen = [row for row in pool.get(auction["player_id"], [])
-            if row["logged_at"] < auction["processed"] <= row["logged_at"] + SNAPSHOT_AGE]
+            if as_utc(row["logged_at"]) < processed <= as_utc(row["logged_at"]) + SNAPSHOT_AGE]
     return seen[-1] if seen else None
 
 
@@ -64,8 +65,9 @@ def bids_checked(won, now):
     The low end is meant to win three in four for a player who would start and half for a stash
     (waivers.STARTER and STASH), so over a month this should land between the two.
     """
+    now_utc = as_utc(now)
     rows = [(a["to_beat"], [int(end) for end in a["snapshot"]["bid"].split("-")]) for a in won
-            if a.get("snapshot") and a["snapshot"]["bid"] and now - a["processed"] <= CHECKED]
+            if a.get("snapshot") and a["snapshot"]["bid"] and now_utc - as_utc(a["processed"]) <= CHECKED]
     return (len(rows), sum(1 for beat, ends in rows if ends[0] > beat),
             sum(1 for beat, ends in rows if ends[-1] > beat))
 
@@ -103,7 +105,8 @@ def report(name, week, found, now):
     for label, count, median, highest in by_teams(won):
         lines.append(f"{label:<14} {count:>8} {'$' + format(median, '.0f'):>13} {'$' + str(highest):>8}")
 
-    recent = [a for a in won if a["teams"] > 1 and now - a["processed"] <= RECENT]
+    now_utc = as_utc(now)
+    recent = [a for a in won if a["teams"] > 1 and now_utc - as_utc(a["processed"]) <= RECENT]
     lines += ["", f"Contested in the last {RECENT.days} days:"]
     if not recent:
         lines.append("  none")
@@ -117,7 +120,7 @@ def report(name, week, found, now):
                 said = f"${seen['bid']}" if seen["bid"] else "unlisted"
             else:
                 owned, change, said = "-", "-", "-"
-            lines.append(f"  {a['processed']:%a %b %d}  {a['player'][:22]:<22} {a['position']:<5} {a['teams']:>5} "
+            lines.append(f"  {to_eastern(a['processed']):%a %b %d}  {a['player'][:22]:<22} {a['position']:<5} {a['teams']:>5} "
                          f"{_money(a['price']):>6} {_money(a['runner_up']):>5} {_money(a['your_bid']):>4} "
                          f"{owned:>6} {change:>6}  {said}")
         lines += ["", "OWN%, +/- and REPORT are what the waiver report saw before that run (logs/pool.csv).",

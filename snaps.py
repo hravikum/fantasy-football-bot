@@ -9,6 +9,8 @@ copy is used rather than nothing.
 """
 import csv
 import io
+import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -19,21 +21,59 @@ CACHE = Path(__file__).with_name("cache")
 SNAPS_MAX_AGE = 6 * 3600          # updated after each game
 PLAYERS_MAX_AGE = 7 * 86400       # the id table barely changes, and it's 7 MB
 TREND_POINTS = 15                 # percentage points of snap share that count as a real change
+FETCH_TRIES = 3
+FETCH_WAITS = (1, 4)
 
 
-def _fetch(url, path, max_age):
+def _atomic_write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _fetch(url, path, max_age, sleep=None):
     """The file's text, from cache when fresh, from the network otherwise, stale if it must."""
     if path.exists() and time.time() - path.stat().st_mtime < max_age:
         return path.read_text()
-    try:
-        resp = requests.get(url, timeout=60)
-        resp.raise_for_status()
-    except requests.exceptions.RequestException:
+    sleep = sleep or time.sleep
+    last_error = None
+    resp = None
+    for attempt in range(FETCH_TRIES):
+        try:
+            resp = requests.get(url, timeout=60)
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt + 1 < FETCH_TRIES:
+                sleep(FETCH_WAITS[min(attempt, len(FETCH_WAITS) - 1)])
+                continue
+            resp.raise_for_status()
+            break
+        except requests.exceptions.RequestException as err:
+            last_error = err
+            if attempt + 1 < FETCH_TRIES and not (
+                isinstance(err, requests.exceptions.HTTPError)
+                and getattr(err.response, "status_code", 0) < 500
+                and getattr(err.response, "status_code", 0) != 429
+            ):
+                sleep(FETCH_WAITS[min(attempt, len(FETCH_WAITS) - 1)])
+                continue
+            if path.exists():
+                return path.read_text()   # yesterday's snaps beat no snaps
+            raise
+    else:
         if path.exists():
-            return path.read_text()   # yesterday's snaps beat no snaps
-        raise
-    path.parent.mkdir(exist_ok=True)
-    path.write_text(resp.text)
+            return path.read_text()
+        raise last_error
+    _atomic_write(path, resp.text)
     return resp.text
 
 

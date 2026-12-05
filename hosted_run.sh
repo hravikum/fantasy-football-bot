@@ -53,8 +53,43 @@ fi
 # they are public downloads, fetched again in a second or two.
 KEPT=(cache/trades_seen.json cache/trades_failed_on.txt cache/kickoffs.json cache/needs_you.json cache/season_over.json)
 STATE="${RUNNER_TEMP:-/tmp}/bot-state"
-rm -rf "$STATE"
-if git fetch -q --depth=1 origin bot-state 2>/dev/null; then
+cleanup() {
+    git worktree remove --force "$STATE" 2>/dev/null || rm -rf "$STATE"
+}
+trap cleanup EXIT INT TERM
+cleanup
+
+# Distinguish a genuinely missing bot-state branch (ls-remote exit 2) from a transient network/remote
+# failure (other non-zero): never silently start an empty orphan branch on a transient error.
+BRANCH_STATE="unknown"
+for _attempt in 1 2 3; do
+    git ls-remote --exit-code --heads origin bot-state >/dev/null 2>&1
+    _rc=$?
+    if [ "$_rc" -eq 0 ]; then
+        BRANCH_STATE="exists"
+        break
+    elif [ "$_rc" -eq 2 ]; then
+        BRANCH_STATE="missing"
+        break
+    fi
+    if [ "$_attempt" -lt 3 ]; then sleep $((_attempt * 2)); fi
+done
+if [ "$BRANCH_STATE" = "unknown" ]; then
+    echo "Could not reach origin to check bot-state; aborting rather than starting with empty state." >&2
+    exit 1
+elif [ "$BRANCH_STATE" = "exists" ]; then
+    _fetched=0
+    for _attempt in 1 2 3; do
+        if git fetch -q --depth=1 origin bot-state; then
+            _fetched=1
+            break
+        fi
+        if [ "$_attempt" -lt 3 ]; then sleep $((_attempt * 2)); fi
+    done
+    if [ "$_fetched" -ne 1 ]; then
+        echo "Could not fetch origin/bot-state; aborting rather than starting with empty state." >&2
+        exit 1
+    fi
     git worktree add -q --detach "$STATE" FETCH_HEAD
 else
     echo "No bot-state branch yet, so this run starts with no logs. seed_state.sh copies the Mac's."
@@ -96,17 +131,59 @@ if [ -f "$LOG" ] && tail -c +"$((BEFORE + 1))" "$LOG" | grep -qF "(nothing deliv
     STATUS=1
 fi
 
-mkdir -p "$STATE/logs" "$STATE/cache"
-cp -R logs/. "$STATE/logs/"
-rm -f "$STATE/logs/claim_probe.log"
-for kept in "${KEPT[@]}"; do
-    if [ -f "$kept" ]; then cp "$kept" "$STATE/$kept"; fi
-done
+sync_state_files() {
+    mkdir -p "$STATE/logs" "$STATE/cache"
+    cp -R logs/. "$STATE/logs/"
+    rm -f "$STATE/logs/claim_probe.log"
+    for kept in "${KEPT[@]}"; do
+        if [ -f "$kept" ]; then cp "$kept" "$STATE/$kept"; fi
+    done
+}
+
+sync_state_files
 git -C "$STATE" add -A
 if ! git -C "$STATE" diff --cached --quiet; then
+    COMMIT_MSG="${JOB[*]}, $(date '+%a %b %d %H:%M')"
     git -C "$STATE" -c user.name="fantasy bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-        commit -qm "${JOB[*]}, $(date '+%a %b %d %H:%M')"
-    if ! git -C "$STATE" push -q origin HEAD:refs/heads/bot-state; then
+        commit -qm "$COMMIT_MSG"
+    _pushed=0
+    for _attempt in 1 2 3; do
+        if git -C "$STATE" push -q origin HEAD:refs/heads/bot-state 2>/dev/null; then
+            _pushed=1
+            break
+        fi
+        if [ "$_attempt" -lt 3 ]; then
+            sleep $((_attempt * 2))
+            if git -C "$STATE" fetch -q origin bot-state 2>/dev/null; then
+                if ! git -C "$STATE" rebase -q FETCH_HEAD 2>/dev/null; then
+                    git -C "$STATE" rebase --abort 2>/dev/null || true
+                    git -C "$STATE" checkout -q --detach FETCH_HEAD
+                    # Re-apply this run's cache files and append only its new monthly log tail
+                    # so neither concurrent run's log output is lost.
+                    mkdir -p "$STATE/logs" "$STATE/cache"
+                    for kept in "${KEPT[@]}"; do
+                        if [ -f "$kept" ]; then cp "$kept" "$STATE/$kept"; fi
+                    done
+                    for logfile in logs/*; do
+                        [ -f "$logfile" ] || continue
+                        [ "$logfile" = "logs/claim_probe.log" ] && continue
+                        if [ "$logfile" = "$LOG" ]; then
+                            tail -c +"$((BEFORE + 1))" "$LOG" >>"$STATE/$LOG"
+                        else
+                            cp "$logfile" "$STATE/$logfile"
+                        fi
+                    done
+                    git -C "$STATE" add -A
+                    if ! git -C "$STATE" diff --cached --quiet; then
+                        git -C "$STATE" -c user.name="fantasy bot" \
+                            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                            commit -qm "$COMMIT_MSG"
+                    fi
+                fi
+            fi
+        fi
+    done
+    if [ "$_pushed" -ne 1 ]; then
         # The trade watch would forget what it has reported, so this has to reach you.
         echo "Could not save to the bot-state branch: the next run starts from the last save." >&2
         STATUS=1

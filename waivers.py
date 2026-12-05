@@ -20,7 +20,7 @@ import sys
 import textwrap
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
@@ -33,7 +33,8 @@ import roles
 import slack
 import snaps
 import values
-from espn import BENCH, ESPN, IR, PRO_TEAMS, SLOT_NAMES, SLOT_ORDER, ESPNError, droppable, parse_roster_entry
+from espn import (BENCH, ESPN, IR, PRO_TEAMS, SLOT_NAMES, SLOT_ORDER, ESPNError, droppable,
+                  parse_roster_entry, to_eastern)
 from lineup import CANT_PLAY, expected_points, plan, starters_total
 from values import GAMES_PER_SEASON, season_pace
 
@@ -539,7 +540,7 @@ def _claim_call(judged):
 
 
 def _when(moment):
-    return moment.strftime("%a %I:%M %p").replace(" 0", " ")
+    return to_eastern(moment).strftime("%a %I:%M %p").replace(" 0", " ")
 
 
 def claim_lines(judged, context):
@@ -587,25 +588,40 @@ def faab_line(context):
 
 
 RETRY_WAITS = (3, 20)   # seconds before the second and third tries at a call to Claude
+CLAUDE_RETRY_STATUSES = {429, 500, 502, 503, 504, 529}
+MAX_CLAUDE_WAIT = 30
 WRITING = {"text", "thinking", "redacted_thinking"}   # every other block in a reply is part of a search
 NO_WRITE_UP = ("No write-up today: the call to Claude failed, and the reason is in the log. The table is "
                "complete, but nobody has checked the news behind it.")
 
 
+def _retry_after(resp, fallback):
+    try:
+        return min(max(1, int(resp.headers.get("Retry-After"))), MAX_CLAUDE_WAIT)
+    except (TypeError, ValueError, AttributeError):
+        return fallback
+
+
 def _post(body, headers):
     """Up to three tries at one Messages call.
 
+    Retries transient network errors as well as HTTP 429/529/5xx with backoff.
     Through mid-November 30 of 53 reports went out with no write-up, and 24 of those were the Mac
     going back to sleep in the middle of this call. It then dies the moment the Mac wakes, as a
     timeout or a reset, often before Wi-Fi is back, which is why the last wait is the long one.
     """
     for wait in RETRY_WAITS + (None,):
         try:
-            return requests.post("https://api.anthropic.com/v1/messages", json=body, headers=headers, timeout=120)
+            resp = requests.post("https://api.anthropic.com/v1/messages", json=body, headers=headers, timeout=120)
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             if wait is None:
                 raise
             time.sleep(wait)
+            continue
+        if resp.status_code in CLAUDE_RETRY_STATUSES and wait is not None:
+            time.sleep(_retry_after(resp, wait) if resp.status_code == 429 else wait)
+            continue
+        return resp
 
 
 def _complete(body, headers):
@@ -652,8 +668,11 @@ def _render(blocks, stop_reason):
     sources = []
     for block in blocks:
         for citation in block.get("citations") or []:
-            source = (citation.get("title") or citation.get("url"), citation.get("url"))
-            if source[1] and source not in sources:
+            url = citation.get("url")
+            if not (isinstance(url, str) and url.startswith(("http://", "https://"))):
+                continue
+            source = (citation.get("title") or url, url)
+            if source not in sources:
                 sources.append(source)
     if sources:
         text += "\n\nSources:\n" + "\n".join(f"- {title}\n  {url}" for title, url in sources)
@@ -712,7 +731,7 @@ def ask_claude(brief):
         "before you write it, because the text is printed exactly as written; never correct yourself in it. "
         "Under 250 words, no preamble, no headings. Then end with your call on every candidate in available, as a JSON "
         "block fenced with ```json and nothing after it: "
-        '{"calls": [{"player": "<name exactly as in the data>", "call": "add" (a free agent) or "bid" (on '
+        '{"calls": [{"id": <player id from the data>, "player": "<name exactly as in the data>", "call": "add" (a free agent) or "bid" (on '
         'waivers) or "skip", "bid": <dollars, for a bid>, "drop": "<name, for an add or a bid>", '
         '"why": "<under 15 words>"}]}. Add a row for each claim in my_pending_claims too, with "call": '
         '"keep", "raise" or "lower" (with "bid": the new amount), or "cancel".'
@@ -732,8 +751,10 @@ def ask_claude(brief):
             text = _render(blocks, stop_reason)
             if text:
                 return text
-        elif status < 500:
+        elif status < 500 and status != 429:
             continue  # most likely the web search tool isn't available; try again without it
+        else:
+            break
     print("(Claude call failed; sending the numbers without a write-up)")
     return None
 
@@ -792,52 +813,112 @@ def split_calls(text):
     block = found[-1]
     prose = "\n\n".join(part for part in (text[:block.start()].strip(), text[block.end():].strip()) if part)
     try:
-        return prose, {row["player"]: row for row in json.loads(block.group(1))["calls"]
-                       if row.get("call") in CALLS + CLAIM_CALLS}
+        rows = json.loads(block.group(1))["calls"]
+        if not isinstance(rows, list):
+            raise TypeError("calls must be a list")
+        parsed = {}
+        for row in rows:
+            if not isinstance(row, dict) or row.get("call") not in CALLS + CLAIM_CALLS:
+                continue
+            player = row.get("player")
+            pid = row.get("id")
+            if isinstance(player, str) and player not in parsed:
+                parsed[player] = row
+            elif isinstance(pid, int) and not isinstance(pid, bool):
+                parsed[f"id:{pid}"] = row
+            elif isinstance(player, str):
+                parsed[player] = row
+        return prose, parsed
     except (ValueError, KeyError, TypeError, AttributeError):
         print("(the write-up's calls didn't parse; the table shows the numbers alone)")
         return prose, {}
 
 
-def _dollars(value, fallback):
+def _dollars(value, fallback, maximum=None):
+    if isinstance(value, bool):
+        return fallback
     try:
-        return max(0, int(float(str(value).strip().lstrip("$"))))
-    except (TypeError, ValueError):
+        parsed = float(str(value).strip().lstrip("$"))
+        if not math.isfinite(parsed):
+            return fallback
+        amount = max(0, int(parsed))
+        return min(amount, max(0, int(maximum))) if maximum is not None else amount
+    except (TypeError, ValueError, OverflowError):
         return fallback
 
 
-def attach_calls(candidates, calls):
+def _norm_name(name):
+    return re.sub(r"[^a-z0-9]", "", name.casefold())
+
+
+def _match_call(player, calls, allowed, duplicate_names):
+    """Match a Claude call row to a player by ESPN id first, then exact/normalized name when unambiguous."""
+    pid = player.get("id")
+    if pid is not None:
+        by_id = next((row for row in calls.values()
+                      if isinstance(row, dict) and row.get("call") in allowed
+                      and isinstance(row.get("id"), int) and not isinstance(row.get("id"), bool)
+                      and row["id"] == pid), None)
+        if by_id is not None:
+            return by_id
+    name = player.get("name") or ""
+    if _norm_name(name) in duplicate_names:
+        return None
+    direct = calls.get(name)
+    if isinstance(direct, dict) and direct.get("call") in allowed:
+        return direct
+    folded = name.casefold()
+    for key, row in calls.items():
+        if isinstance(key, str) and isinstance(row, dict) and row.get("call") in allowed and key.casefold() == folded:
+            return row
+    norm = _norm_name(name)
+    matches = [row for key, row in calls.items()
+               if isinstance(key, str) and isinstance(row, dict) and row.get("call") in allowed
+               and not key.startswith("id:") and _norm_name(key) == norm]
+    return matches[0] if len(matches) == 1 else None
+
+
+def attach_calls(candidates, calls, max_bid=None, droppable_names=None):
     """Put the write-up's call on each row it names, held to what the table knows about him.
 
     A free agent is added, never bid on: on Nov 18 the write-up said to bid $5 on Cade Otton, who
     had cleared waivers and cost nothing. A bid with no amount takes the low end of the range.
+    When max_bid / droppable_names are given, LLM bids are clamped to FAAB left and drops must
+    belong to the droppable roster.
     """
-    folded = {name.casefold(): call for name, call in calls.items() if isinstance(name, str)}
+    counts = Counter(_norm_name(c["name"]) for c in candidates if isinstance(c.get("name"), str))
+    duplicate_names = {norm for norm, count in counts.items() if count > 1}
+    valid_drops = ({n.casefold(): n for n in droppable_names} if droppable_names is not None else None)
     for candidate in candidates:
-        said = calls.get(candidate["name"]) or folded.get(candidate["name"].casefold())
-        if not said or said["call"] not in CALLS:   # a keep or cancel is for a pending claim
+        said = _match_call(candidate, calls, CALLS, duplicate_names)
+        if not said:
             continue
         call = "skip" if said["call"] == "skip" else "add" if candidate.get("free_now") else "bid"
         drop = said.get("drop")
+        drop = drop.strip() if isinstance(drop, str) and drop.strip() and call != "skip" else None
+        if drop and valid_drops is not None:
+            drop = valid_drops.get(drop.casefold())
         candidate["call"] = {"call": call,
-                             "bid": _dollars(said.get("bid"), candidate["bid"][0]) if call == "bid" else None,
-                             "drop": drop if isinstance(drop, str) and drop.strip() and call != "skip" else None,
+                             "bid": _dollars(said.get("bid"), candidate["bid"][0], maximum=max_bid)
+                                    if call == "bid" else None,
+                             "drop": drop,
                              "why": str(said.get("why") or "").strip()}
 
 
-def attach_claim_calls(claims, calls):
+def attach_claim_calls(claims, calls, max_bid=None):
     """Put the write-up's keep, raise, lower or cancel on each pending claim it names, in place of the
     numbers' own. A raise or lower with no amount takes the numbers' amount, or else the end of today's
     range; one that doesn't move the bid that way is a keep."""
-    folded = {name.casefold(): call for name, call in calls.items() if isinstance(name, str)}
+    counts = Counter(_norm_name(c["name"]) for c in claims if isinstance(c.get("name"), str))
+    duplicate_names = {norm for norm, count in counts.items() if count > 1}
     for judged in claims:
-        said = calls.get(judged["name"]) or folded.get(judged["name"].casefold())
-        if not said or said["call"] not in CLAIM_CALLS:
+        said = _match_call(judged, calls, CLAIM_CALLS, duplicate_names)
+        if not said:
             continue
         call, bid, new = said["call"], judged["claim"]["bid"], None
         if call in ("raise", "lower"):
             fallback = judged["verdict"]["bid"] or judged["bid"][0 if call == "raise" else 1]
-            new = _dollars(said.get("bid"), fallback)
+            new = _dollars(said.get("bid"), fallback, maximum=max_bid)
             if (new <= bid) if call == "raise" else (new >= bid):
                 call, new = "keep", None
         judged["call"] = {"call": call, "bid": new, "why": str(said.get("why") or "").strip()}
@@ -972,7 +1053,7 @@ def build_report(context):
         rich = sorted(context["rivals"], reverse=True)[:3]
         lines.append("Rivals with the most FAAB: " + ", ".join(f"${r}" for r in rich))
     if context["last_runs"]:
-        stamps = [run.strftime("%a %I:%M %p").replace(" 0", " ") for run in context["last_runs"][-3:]]
+        stamps = [_when(run) for run in context["last_runs"][-3:]]
         lines.append("Claims processed: " + ", ".join(stamps))
     if context.get("results"):
         lines.append("Your claims last night:")
@@ -1204,7 +1285,7 @@ def build_html(context):
     if faab_pace(context):
         summary += f"<br>{faab_pace(context)}"
     if context["last_runs"]:
-        stamps = [run.strftime("%a %I:%M %p").replace(" 0", " ") for run in context["last_runs"][-3:]]
+        stamps = [_when(run) for run in context["last_runs"][-3:]]
         summary += "<br>Claims processed: " + ", ".join(stamps)
     if context.get("results"):
         summary += "<br>Your claims last night: " + "; ".join(html_escape.escape(text) for _, text in context["results"])
@@ -1289,10 +1370,29 @@ def slack_layout(context, subject, report):
         blocks.append(slack.context(esc(KEEPER_NOTE)))
 
     blocks.append(slack.divider())
+    tail = []
+    if context["advice"]:
+        tail += slack.write_up(context["advice"])
+    elif context.get("advice_failed"):
+        tail.append(slack.section(f":warning: {esc(NO_WRITE_UP)}"))
+    notes = ([FREE_NOTE] if any(c.get("free_now") for c in context["candidates"]) else [])
+    notes += ["Bid places a claim in ESPN for the amount you type; change or cancel it in ESPN until waivers run."
+              if buttons else "Bids are suggestions only. Place claims yourself in ESPN.",
+              "The full table and what claims have cost are in the thread."]
+    tail.append(slack.context(esc(" ".join(notes))))
+
     shown = 0
+    total_candidates = len(context["candidates"])
     for heading, rows in _slack_order(context["candidates"]):
-        for candidate in rows[:CARDS - shown]:
-            if heading and candidate is rows[0]:
+        for candidate in rows:
+            if shown >= CARDS:
+                break
+            need_heading = bool(heading and candidate is rows[0])
+            needed = 2 + (1 if need_heading else 0)
+            reserve = 1 if (shown + 1) < total_candidates else 0
+            if len(blocks) + needed + reserve + len(tail) > slack.MAX_BLOCKS:
+                break
+            if need_heading:
                 blocks.append(slack.context(f"*{esc(heading)}*"))
             card = slack.section(_card(candidate))
             value = bid_button(candidate, context) if buttons else None
@@ -1300,25 +1400,20 @@ def slack_layout(context, subject, report):
                 card["accessory"] = slack.button("Bid", "bid", value)
             blocks += [card, slack.divider()]
             shown += 1
-    if len(context["candidates"]) > shown:
-        blocks.append(slack.context(f"{len(context['candidates']) - shown} more in the table in the thread."))
+        if shown >= CARDS:
+            break
+    if total_candidates > shown:
+        blocks.append(slack.context(f"{total_candidates - shown} more in the table in the thread."))
     if not context["candidates"]:
         blocks += [slack.section(esc(NOBODY)), slack.divider()]
-
-    if context["advice"]:
-        blocks += slack.write_up(context["advice"])
-    elif context.get("advice_failed"):
-        blocks.append(slack.section(f":warning: {esc(NO_WRITE_UP)}"))
-    notes = ([FREE_NOTE] if any(c.get("free_now") for c in context["candidates"]) else [])
-    notes += ["Bid places a claim in ESPN for the amount you type; change or cancel it in ESPN until waivers run."
-              if buttons else "Bids are suggestions only. Place claims yourself in ESPN.",
-              "The full table and what claims have cost are in the thread."]
-    blocks.append(slack.context(esc(" ".join(notes))))
+    blocks += tail
+    if len(blocks) > slack.MAX_BLOCKS:
+        blocks = blocks[:slack.MAX_BLOCKS - 1] + [slack.context(slack.CUT_SHORT)]
 
     details = [slack.section("*The numbers*")]
     when = []
     if context["last_runs"]:
-        stamps = [run.strftime("%a %I:%M %p").replace(" 0", " ") for run in context["last_runs"][-3:]]
+        stamps = [_when(run) for run in context["last_runs"][-3:]]
         when.append("Claims processed: " + ", ".join(stamps))
     if when:
         details.append(slack.context(esc("\n".join(when))))
@@ -1448,7 +1543,7 @@ def gather(espn, rate_shadow=False):
     spent = faab_spent(team, spent_by_team)
     rivals = [budget - faab_spent(t, spent_by_team) for t in league["teams"] if t["id"] != team["id"]]
     budget_left = budget - spent
-    last = bids.last_night(every_bid, team["id"], datetime.now())
+    last = bids.last_night(every_bid, team["id"], datetime.now(timezone.utc))
 
     pool = espn.free_agents(week, POOL_SIZE)
     pending, claimed = [], {}
@@ -1602,7 +1697,7 @@ def brief_for_claude(context):
         "my_starters": [_projections(p, games) for p in context["roster"]
                         if context["target"][p["id"]] not in (BENCH, IR)],
         "my_bench": [_projections(p, games) for p in context["roster"] if context["target"][p["id"]] == BENCH],
-        "available": [{"name": c["name"], "position": c["position"], **_where(c, games),
+        "available": [{"id": c["id"], "name": c["name"], "position": c["position"], **_where(c, games),
                        "injury_status": c.get("injury_status"),
                        "rostered_pct": c["percent_owned"], "rostered_pct_change": c["percent_change"],
                        "week_projection": c["projection"], "level_per_game": _per_game(c),
@@ -1653,7 +1748,7 @@ def brief_for_claude(context):
 def _claim_brief(judged, context):
     """One pending claim as the write-up sees it: what was bid, and the same numbers a new claim gets."""
     claim, odds = judged["claim"], claim_odds(judged, context.get("past_claims"))
-    return {"name": judged["name"], "position": judged["position"], **_where(judged, context.get("games")),
+    return {"id": judged["id"], "name": judged["name"], "position": judged["position"], **_where(judged, context.get("games")),
             "my_bid": claim["bid"],
             "drop": judged["drop"]["name"] if judged.get("drop") else None,
             "runs": _when(judged["clears"]) if judged.get("clears") else None,
@@ -1675,8 +1770,10 @@ def main(email, rate_shadow=False):
     espn = ESPN.from_env()
     context = gather(espn, rate_shadow)
     context["advice"], calls = split_calls(ask_claude(brief_for_claude(context)))
-    attach_calls(context["candidates"], calls)
-    attach_claim_calls(context.get("claims") or [], calls)
+    droppable_names = [p["name"] for p in context.get("roster") or [] if droppable(p) and not p.get("claim")]
+    attach_calls(context["candidates"], calls, max_bid=context.get("budget_left"),
+                 droppable_names=droppable_names or None)
+    attach_claim_calls(context.get("claims") or [], calls, max_bid=context.get("budget_left"))
     # With a key set, a missing write-up is a failure worth seeing in the email, not just in the log.
     context["advice_failed"] = context["advice"] is None and bool(os.getenv("ANTHROPIC_API_KEY"))
     report = build_report(context)
@@ -1700,6 +1797,5 @@ if __name__ == "__main__":
     except ESPNError as error:
         message = f"Error: {error}"
         print(message, file=sys.stderr)
-        if "--email" in sys.argv:
-            mailer.alert("waiver report failed", message)
-        sys.exit(1)
+        alerted = "--email" in sys.argv and mailer.alert("waiver report failed", message)
+        sys.exit(2 if alerted else 1)

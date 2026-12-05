@@ -53,8 +53,9 @@ if [ -n "$OUTPUT" ] || [ "$STATUS" -ne 0 ]; then
     } >>"$LOG"
 fi
 
-if [ "$STATUS" -ne 0 ]; then
+if [ "$STATUS" -ne 0 ] && [ "$STATUS" -ne 2 ]; then
     # A crash before the script's own error handling still has to reach you.
+    # Exit 2 means the script already delivered its own failure alert.
     "$PYTHON" -c "import sys, mailer; mailer.send(f'{sys.argv[1]} failed', sys.stdin.read())" "$1" <<<"$OUTPUT"
 fi
 exit "$STATUS"

@@ -5,8 +5,11 @@ Reads use the same host and views as the espn-api package. Lineup writes
 """
 import json
 import os
-from datetime import date, datetime
+import tempfile
+import time
+from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
@@ -14,6 +17,12 @@ from dotenv import load_dotenv
 READ_BASE = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl"
 WRITE_BASE = "https://lm-api-writes.fantasy.espn.com/apis/v3/games/ffl"
 SITE_HEADERS = {"X-Fantasy-Source": "kona", "X-Fantasy-Platform": "espn-fantasy-web"}   # what ESPN's site sends
+UTC = timezone.utc
+EASTERN = ZoneInfo("America/New_York")
+READ_TRIES = 3
+READ_WAITS = (1, 4)
+MAX_RETRY_WAIT = 15
+RETRY_STATUSES = {429, 500, 502, 503, 504}
 
 # lineupSlotId -> label, in display order (starters, then bench, then IR)
 SLOT_NAMES = {0: "QB", 2: "RB", 4: "WR", 6: "TE", 23: "FLEX", 16: "D/ST", 17: "K", 20: "BE", 21: "IR"}
@@ -28,6 +37,49 @@ PRO_TEAMS = {
     17: "NE", 18: "NO", 19: "NYG", 20: "NYJ", 21: "PHI", 22: "ARI", 23: "PIT", 24: "LAC",
     25: "SF", 26: "SEA", 27: "TB", 28: "WSH", 29: "CAR", 30: "JAX", 33: "BAL", 34: "HOU",
 }
+
+
+def from_ms(ms):
+    """Epoch milliseconds from ESPN -> timezone-aware UTC datetime."""
+    return datetime.fromtimestamp(ms / 1000, tz=UTC)
+
+
+def as_utc(moment):
+    """Normalize aware or naive datetimes to UTC so DST and cross-timezone comparisons never skew."""
+    if moment.tzinfo is None:
+        return moment.astimezone(UTC)
+    return moment.astimezone(UTC)
+
+
+def to_eastern(moment):
+    """Convert an aware datetime to Eastern time for display; leave naive test datetimes untouched."""
+    return moment.astimezone(EASTERN) if moment.tzinfo is not None else moment
+
+
+def atomic_write(path, text):
+    """Write text via a sibling temp file and os.replace so a crash never leaves a half-written cache."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _retry_wait(resp, fallback):
+    try:
+        return min(max(1, int(resp.headers.get("Retry-After"))), MAX_RETRY_WAIT)
+    except (TypeError, ValueError, AttributeError):
+        return fallback
 
 
 def nfl_season(today):
@@ -51,12 +103,13 @@ class ESPNWriteRejected(ESPNError):
 
 
 class ESPN:
-    def __init__(self, league_id, espn_s2, swid, season=None):
+    def __init__(self, league_id, espn_s2, swid, season=None, sleep=None):
         self.league_id = league_id
         self.season = season or nfl_season(date.today())
         self.swid = swid
         self.my_team_id = None
         self._schedule = None
+        self._sleep = sleep or time.sleep
         self.session = requests.Session()
         self.session.cookies.update({"espn_s2": espn_s2, "SWID": swid})
 
@@ -69,15 +122,21 @@ class ESPN:
         return cls(int(os.environ["LEAGUE_ID"]), os.environ["ESPN_S2"], os.environ["SWID"])
 
     def _get(self, url, params, headers=None):
-        for attempt in range(2):
+        resp = None
+        for attempt in range(READ_TRIES):
+            wait = READ_WAITS[min(attempt, len(READ_WAITS) - 1)]
             try:
                 resp = self.session.get(url, params=params, headers=headers, timeout=30)
-                break
-            except requests.exceptions.ConnectionError:
-                # ESPN closes a connection left idle while the report does other work, and the session
-                # only finds out on its next request. A read is safe to send again.
-                if attempt:
+            except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+                # ESPN closes idle connections or blips transiently. Reads are idempotent and safe to retry.
+                if attempt + 1 >= READ_TRIES:
                     raise
+                self._sleep(wait)
+                continue
+            if resp.status_code in RETRY_STATUSES and attempt + 1 < READ_TRIES:
+                self._sleep(_retry_wait(resp, wait) if resp.status_code == 429 else wait)
+                continue
+            break
         if resp.status_code == 401:
             raise ESPNError("ESPN rejected the cookies (401). Re-copy ESPN_S2 and SWID from your browser.")
         if resp.status_code == 404:
@@ -109,7 +168,7 @@ class ESPN:
             # highest bid at the next run. Unknown counts as on waivers, so a bid is still shown.
             player["free_now"] = entry.get("status") == "FREEAGENT"
             stamp = entry.get("waiverProcessDate")   # when claims on him are run
-            player["clears"] = datetime.fromtimestamp(stamp / 1000) if stamp and not player["free_now"] else None
+            player["clears"] = from_ms(stamp) if stamp and not player["free_now"] else None
             players.append(player)
         return players
 
@@ -150,7 +209,7 @@ class ESPN:
                     "bid": transaction.get("bidAmount") or 0,
                     "added": [item.get("playerId") for item in transaction.get("items", [])
                               if item.get("type") == "ADD"],
-                    "processed": datetime.fromtimestamp(stamp / 1000) if stamp else None,
+                    "processed": from_ms(stamp) if stamp else None,
                 })
         return claims
 
@@ -172,20 +231,20 @@ class ESPN:
         return {team: season_weeks - weeks for team, weeks in played.items()}
 
     def pro_games(self, week):
-        """{pro_team_id: (opponent_id, local kickoff time)} for NFL teams playing this week."""
+        """{pro_team_id: (opponent_id, UTC kickoff time)} for NFL teams playing this week."""
         data = self._pro_schedule()
         games = {}
         for team in data["settings"]["proTeams"]:
             for game in team.get("proGamesByScoringPeriod", {}).get(str(week), []):
                 home, away = game["homeProTeamId"], game["awayProTeamId"]
                 opponent = away if team["id"] == home else home
-                games[team["id"]] = (opponent, datetime.fromtimestamp(game["date"] / 1000))
+                games[team["id"]] = (opponent, from_ms(game["date"]))
         return games
 
     def kickoffs(self):
-        """Every NFL kickoff this season as local times, earliest first."""
+        """Every NFL kickoff this season as timezone-aware UTC times, earliest first."""
         data = self._pro_schedule()
-        return sorted({datetime.fromtimestamp(game["date"] / 1000)
+        return sorted({from_ms(game["date"])
                        for team in data["settings"]["proTeams"]
                        for games in team.get("proGamesByScoringPeriod", {}).values()
                        for game in games})
@@ -209,10 +268,7 @@ class ESPN:
         ESPN validates the whole transaction and applies all of it or none of it, and it
         only accepts the league's current scoring period.
         """
-        if self.my_team_id is None:
-            raise ESPNError("Ownership not confirmed yet; call my_team() before writing.")
-        if team_id != self.my_team_id:
-            raise ESPNError(f"Refusing to write to team {team_id}; these cookies own team {self.my_team_id}.")
+        self._yours(team_id)
         if not moves:
             raise ESPNError("No moves to send.")
         # Vacating moves first, so the transaction reads in the order a person would make it.
@@ -227,10 +283,7 @@ class ESPN:
                       for pid, frm, to in ordered],
         }
         url = f"{WRITE_BASE}/seasons/{self.season}/segments/0/leagues/{self.league_id}/transactions/"
-        resp = self.session.post(url, json=body, timeout=30)
-        if resp.status_code != 200:
-            raise ESPNWriteRejected(resp.status_code, *_rejection(resp))
-        result = resp.json()
+        result = self._post(url, body)
         if result.get("status") != "EXECUTED":
             raise ESPNWriteRejected(200, result.get("status", "UNKNOWN"), "transaction was not executed")
         return result
@@ -246,15 +299,9 @@ class ESPN:
         mPendingTransactions and a CANCELED row naming it (relatedTransactionId) joined mTransactions2,
         where the claim itself still reads PENDING.
         """
-        if self.my_team_id is None:
-            raise ESPNError("Ownership not confirmed yet; call my_team() before writing.")
-        if team_id != self.my_team_id:
-            raise ESPNError(f"Refusing to write to team {team_id}; these cookies own team {self.my_team_id}.")
+        self._yours(team_id)
         url = f"{WRITE_BASE}/seasons/{self.season}/segments/0/leagues/{self.league_id}/transactions/"
-        resp = self.session.post(url, json=claim_body(team_id, week, add_id, drop_id, bid), timeout=30)
-        if resp.status_code != 200:
-            raise ESPNWriteRejected(resp.status_code, *_rejection(resp))
-        result = resp.json()
+        result = self._post(url, claim_body(team_id, week, add_id, drop_id, bid))
         if result.get("status") != "PENDING":
             raise ESPNError(f"ESPN answered {result.get('status', 'with no status')}, not PENDING. Check your "
                             "roster and your pending claims in ESPN.")

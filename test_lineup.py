@@ -3,8 +3,9 @@ import os
 import sys
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -255,6 +256,8 @@ def test_the_check_in_only_acts_near_a_kickoff():
 
 
 def test_kickoffs_come_from_a_copy_refreshed_daily():
+    import json
+    import lineup
     class Schedule:
         calls, down = 0, False
         def kickoffs(self):
@@ -263,18 +266,57 @@ def test_kickoffs_come_from_a_copy_refreshed_daily():
                 raise ESPNError("ESPN is down")
             return [SUNDAY.replace(hour=13)]
     espn, path = Schedule(), Path(tempfile.mkdtemp()) / "kickoffs.json"
-    assert season_kickoffs(espn, path) == season_kickoffs(espn, path) == [SUNDAY.replace(hour=13)]
+    expected = [lineup.as_utc(SUNDAY.replace(hour=13))]
+    assert season_kickoffs(espn, path) == season_kickoffs(espn, path) == expected
     assert espn.calls == 1, "the second check-in reads the copy"
-    old = time.time() - 2 * 86400
-    os.utime(path, (old, old))
+    # Even if mtime is bumped to now (as git/cp does on GitHub Actions), an expired fetched_at refreshes.
+    saved = json.loads(path.read_text())
+    saved["fetched_at"] = time.time() - 2 * 86400
+    path.write_text(json.dumps(saved))
+    assert season_kickoffs(espn, path) == expected and espn.calls == 2, "expired fetched_at refreshes despite fresh mtime"
+    # When expired and ESPN is down, fall back to the stale cached copy.
+    saved["fetched_at"] = time.time() - 2 * 86400
+    path.write_text(json.dumps(saved))
     espn.down = True
-    assert season_kickoffs(espn, path) == [SUNDAY.replace(hour=13)], "a stale copy beats none"
+    assert season_kickoffs(espn, path) == expected, "a stale copy beats none"
+    # Legacy list-only cache also falls back when ESPN is down, and refreshes once ESPN recovers.
+    path.write_text(json.dumps([SUNDAY.replace(hour=13).isoformat()]))
+    assert season_kickoffs(espn, path) == [SUNDAY.replace(hour=13)]
+    espn.down = False
+    assert season_kickoffs(espn, path) == expected and isinstance(json.loads(path.read_text()), dict)
     path.unlink()
+    espn.down = True
     try:
         season_kickoffs(espn, path)
         raise AssertionError("with no copy at all, the error should surface")
     except ESPNError:
         pass
+
+
+def test_game_time_soon_handles_dst_and_cross_timezone_kickoffs():
+    # Nov 1, 2026: US DST fall-back day; 9:30 AM EST kickoff = 14:30 UTC.
+    eastern = ZoneInfo("America/New_York")
+    kickoff_utc = datetime(2026, 11, 1, 14, 30, tzinfo=timezone.utc)
+    # 7:50 AM EST (12:50 UTC) is 100 minutes before kickoff -> outside 95m window.
+    assert not game_time_soon(datetime(2026, 11, 1, 7, 50, tzinfo=eastern), [kickoff_utc])
+    # 8:00 AM EST (13:00 UTC) is 90 minutes before kickoff -> inside 95m window.
+    assert game_time_soon(datetime(2026, 11, 1, 8, 0, tzinfo=eastern), [kickoff_utc])
+
+
+def test_apply_moves_handles_network_error_during_ir_fallback_so_verify_still_runs():
+    import lineup
+    class FlakyFallback:
+        calls = 0
+        def set_slots(self, team_id, week, moves):
+            self.calls += 1
+            if self.calls == 1:
+                raise lineup.ESPNWriteRejected(409, "ROSTER_INVALID", "IR not eligible")
+            raise requests.exceptions.ReadTimeout("timed out on fallback")
+
+    p1 = player("WR", 4, 0.0, status="OUT")
+    p2 = player("WR", BENCH, 10.0)
+    applied, note = lineup.apply_moves(FlakyFallback(), 13, 5, [(p1, 4, IR), (p2, BENCH, 4)])
+    assert applied is None and "fallback" in note and "checking the roster" in note
 
 
 def test_espn_retries_a_read_once_when_the_connection_was_dropped():
@@ -297,15 +339,15 @@ def test_espn_retries_a_read_once_when_the_connection_was_dropped():
                 raise requests.exceptions.ConnectionError("Connection aborted.")
             return Response()
 
-    espn = ESPN(1, "s2", "{swid}", season=2026)
+    espn = ESPN(1, "s2", "{swid}", season=2026, sleep=lambda _: None)
     espn.session = Session(failures=1)
     assert espn.league("mSettings") == {"ok": True} and espn.session.calls == 2, "an idle connection ESPN closed"
-    espn.session = Session(failures=2)
+    espn.session = Session(failures=3)
     try:
         espn.league("mSettings")
-        raise AssertionError("a second failure in a row is a real outage and should surface")
+        raise AssertionError("three failures in a row is a real outage and should surface")
     except requests.exceptions.ConnectionError:
-        assert espn.session.calls == 2
+        assert espn.session.calls == 3
 
 
 def test_espn_lists_each_kickoff_once():
@@ -314,7 +356,7 @@ def test_espn_lists_each_kickoff_once():
     espn._schedule = {"settings": {"proTeams": [{"id": 1, "proGamesByScoringPeriod": {"5": [game]}},
                                                 {"id": 2, "proGamesByScoringPeriod": {"5": [game]}},
                                                 {"id": 3, "proGamesByScoringPeriod": {"5": []}}]}}
-    assert espn.kickoffs() == [datetime.fromtimestamp(1791133200)], "both teams list the same game"
+    assert espn.kickoffs() == [datetime.fromtimestamp(1791133200, tz=timezone.utc)], "both teams list the same game"
 
 
 def replayed(position, slot, projection, actual, level=None, week=3, team=1, mine=False):

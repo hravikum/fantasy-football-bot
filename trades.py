@@ -13,7 +13,7 @@ import json
 import math
 import re
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -21,7 +21,7 @@ import requests
 import mailer
 import slack
 import values
-from espn import BENCH, ESPN, IR, PRO_TEAMS, ESPNError, parse_roster_entry
+from espn import BENCH, ESPN, IR, PRO_TEAMS, ESPNError, as_utc, atomic_write, from_ms, parse_roster_entry, to_eastern
 from lineup import CANT_PLAY, HEALTHY, kickoff_of, plan
 from values import GAMES_PER_SEASON, season_pace
 from waivers import (LOOKAHEAD, POOL_SIZE, best_lineup_value, drop_candidates,
@@ -65,7 +65,7 @@ def moves_this_week(player, games, process_at):
     A player whose game starts before the trade processes plays it for the team he's on now.
     """
     kickoff = kickoff_of(player, games)
-    return not player["locked"] and (kickoff is None or kickoff > process_at)
+    return not player["locked"] and (kickoff is None or as_utc(kickoff) > as_utc(process_at))
 
 
 def settle(roster, ctx):
@@ -163,7 +163,7 @@ def describe(result, ctx):
              "  You give: " + ", ".join(label(p) for p in result["sent"]),
              "  You get:  " + ", ".join(label(p) for p in result["received"]), ""]
     review = f" after the {ctx['review_hours']}-hour review" if ctx["review_hours"] else ""
-    lines += [f"Accepted now, it would process around {ctx['process_at']:%a %I:%M %p}{review}. Anyone "
+    lines += [f"Accepted now, it would process around {to_eastern(ctx['process_at']):%a %I:%M %p}{review}. Anyone "
               "whose game starts before then plays this week for the team he's on now.", ""]
 
     lines.append("Projected lineup points, with the trade minus without:")
@@ -220,7 +220,7 @@ def slack_layout(title, proposal, result, ctx, me, partner):
             slack.fields("*You give*\n" + "\n".join(esc(label(p)) for p in result["sent"]),
                          "*You get*\n" + "\n".join(esc(label(p)) for p in result["received"])),
             slack.section("\n".join(lines)),
-            slack.context(f"Accepted now, it would process around {ctx['process_at']:%a %I:%M %p}{review}. "
+            slack.context(f"Accepted now, it would process around {to_eastern(ctx['process_at']):%a %I:%M %p}{review}. "
                           "Read-only: nothing was proposed or sent to ESPN. The full analysis is in the thread.")]
 
 
@@ -327,7 +327,7 @@ def deal_from(proposal, me):
 
 
 def _when(ms):
-    return datetime.fromtimestamp(ms / 1000).strftime("%a %b %d %I:%M %p").replace(" 0", " ") if ms else "?"
+    return to_eastern(from_ms(ms)).strftime("%a %b %d %I:%M %p").replace(" 0", " ") if ms else "?"
 
 
 def offer_line(proposal, me, partner):
@@ -348,14 +348,14 @@ def subject(proposal, result, me, partner):
 def watch(espn, seen_path=SEEN, now=None):
     """Email an analysis of each new proposal involving your team. Prints nothing when there's
     nothing new, so run.sh leaves the log alone, the same as the gameday check-in."""
-    now = now or datetime.now()
+    now = now or datetime.now(timezone.utc)
     league = espn.league("mSettings", "mTeam")
     deadline = league["settings"].get("tradeSettings", {}).get("deadlineDate")
-    if deadline and now.timestamp() * 1000 > deadline:
+    if deadline and as_utc(now).timestamp() * 1000 > deadline:
         return
     me = espn.my_team(league["teams"])["id"]
     seen = json.loads(seen_path.read_text()) if seen_path.exists() else {}
-    fresh = new_proposals(open_proposals(espn, league["scoringPeriodId"]), me, seen, now.timestamp() * 1000)
+    fresh = new_proposals(open_proposals(espn, league["scoringPeriodId"]), me, seen, as_utc(now).timestamp() * 1000)
     if not fresh:
         return
     ctx = gather(espn)
@@ -373,9 +373,8 @@ def watch(espn, seen_path=SEEN, now=None):
             if not mailer.send(title, body, blocks=slack_layout(title, proposal, result, ctx, me, name),
                                thread=[slack.monospace(describe(result, ctx))]):
                 continue   # not marked seen, so the next check-in tries the email again
-        seen[proposal["id"]] = now.isoformat(timespec="minutes")
-        seen_path.parent.mkdir(exist_ok=True)
-        seen_path.write_text(json.dumps(seen, indent=1))
+        seen[proposal["id"]] = to_eastern(now).isoformat(timespec="minutes")
+        atomic_write(seen_path, json.dumps(seen, indent=1))
 
 
 def report_failure(message, path=FAILED, today=None, send=mailer.alert):
@@ -384,11 +383,11 @@ def report_failure(message, path=FAILED, today=None, send=mailer.alert):
     print(f"Trade watch failed: {message}")
     if path.exists() and path.read_text().strip() == today:
         return False
-    path.parent.mkdir(exist_ok=True)
-    path.write_text(today)
-    send("trade watch failed",
-         f"{message}\n\nOnly the first failure each day is emailed; logs/ has every one.")
-    return True
+    if send("trade watch failed",
+            f"{message}\n\nOnly the first failure each day is emailed; logs/ has every one."):
+        atomic_write(path, today)
+        return True
+    return False
 
 
 def requested(argv, flag):
@@ -413,7 +412,7 @@ def main(argv):
     except ValueError as problem:
         print(problem)
         return 1
-    ctx["process_at"] = datetime.now() + timedelta(hours=ctx["review_hours"])
+    ctx["process_at"] = datetime.now(timezone.utc) + timedelta(hours=ctx["review_hours"])
     print(describe(analyze(ctx, partner, give, get), ctx))
     return 0
 

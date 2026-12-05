@@ -222,6 +222,23 @@ const tests = {
     assert.match(answer.errors.amount, /GitHub didn't start the bid \(HTTP 401\)/);
     assert.equal(sent.length, 1, "no 'Placing' note for a bid that didn't start");
   },
+
+  async "a GitHub timeout keeps the form open cleanly instead of crashing"() {
+    const savedFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      assert.ok(init.signal, "every outbound fetch must carry an AbortSignal timeout");
+      const err = new Error("timed out");
+      err.name = "TimeoutError";
+      throw err;
+    };
+    try {
+      const answer = await (await worker.fetch(signed(submission(3)), ENV)).json();
+      assert.equal(answer.response_action, "errors");
+      assert.match(answer.errors.amount, /GitHub didn't start the bid \(HTTP timeout\)/);
+    } finally {
+      globalThis.fetch = savedFetch;
+    }
+  },
 };
 
 let failures = 0;

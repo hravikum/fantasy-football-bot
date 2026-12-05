@@ -13,14 +13,15 @@ Usage:
 import json
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
 
 import mailer
 import slack
-from espn import BENCH, ESPN, IR, PRO_TEAMS, SLOT_NAMES, SLOT_ORDER, ESPNError, ESPNWriteRejected, parse_roster_entry
+from espn import (BENCH, ESPN, IR, PRO_TEAMS, SLOT_NAMES, SLOT_ORDER, ESPNError, ESPNWriteRejected,
+                  as_utc, atomic_write, parse_roster_entry, to_eastern)
 
 # Over the 2025 season (accuracy.py 2025), one projected point was worth about 0.9 real points at
 # RB, WR and TE, so an upgrade held back costs nearly its whole edge. The bar only stops the
@@ -187,8 +188,10 @@ def why_out(player, games):
 def fill_ins(free_agents, slot, games, now):
     """The best players you can add on the spot for that slot: cleared waivers, eligible, and a
     game this week that hasn't kicked off."""
+    now_utc = as_utc(now)
     found = [p for p in free_agents if p.get("free_now") and slot in p["eligible_slots"]
-             and expected_points(p, games) > 0 and (kickoff_of(p, games) or now) > now]
+             and expected_points(p, games) > 0 and kickoff_of(p, games) is not None
+             and as_utc(kickoff_of(p, games)) > now_utc]
     return sorted(found, key=lambda p: -expected_points(p, games))[:FILL_INS]
 
 
@@ -201,7 +204,7 @@ def hole_text(slot, player, choices, games):
     named = []
     for p in choices:
         kickoff = kickoff_of(p, games)
-        when = f", {kickoff:%a %I:%M %p}".replace(" 0", " ") if kickoff else ""
+        when = f", {to_eastern(kickoff):%a %I:%M %p}".replace(" 0", " ") if kickoff else ""
         named.append(f"{p['name']} ({PRO_TEAMS.get(p['pro_team'], '?')}, {expected_points(p, games):.1f}{when})")
     return line + " Free agents you can add now: " + "; ".join(named) + "."
 
@@ -237,7 +240,7 @@ def flag_holes(espn, live, week, holes, games, now=None, path=NEEDS_YOU):
     fresh, record = unsent(holes, week, path)
     if not fresh:
         return
-    now = now or datetime.now()
+    now = now or datetime.now(timezone.utc)
     try:
         pool = espn.free_agents(week, FREE_AGENTS)
     except (ESPNError, requests.exceptions.RequestException) as problem:
@@ -249,8 +252,7 @@ def flag_holes(espn, live, week, holes, games, now=None, path=NEEDS_YOU):
         return
     subject = f"Week {week}: a lineup spot nobody can fill"
     if mailer.send(subject, "\n".join(lines), blocks=hole_layout(subject, lines)):
-        path.parent.mkdir(exist_ok=True)
-        path.write_text(json.dumps(record))
+        atomic_write(path, json.dumps(record))
 
 
 def would_act(moves, gain, broken, later_flex=False):
@@ -360,7 +362,11 @@ def apply_moves(espn, team_id, week, moves):
         fallback = without_ir(moves)
         if not any(IR in (old, new) for _, old, new in moves) or not fallback:
             raise
-        espn.set_slots(team_id, week, [(p["id"], old, new) for p, old, new in fallback])
+        try:
+            espn.set_slots(team_id, week, [(p["id"], old, new) for p, old, new in fallback])
+        except requests.exceptions.RequestException as problem:
+            return None, (f"ESPN refused the IR move ({rejection.kind}); connection problem while applying fallback "
+                          f"({type(problem).__name__}); checking the roster")
         return fallback, f"ESPN refused the IR move ({rejection.kind}); applied the rest, stash left on the bench"
     except requests.exceptions.RequestException as problem:
         # The request may or may not have landed. Never retry blind; the read-back decides.
@@ -374,30 +380,53 @@ def verify(espn, team_id, week, target):
     return [pid for pid, slot in target.items() if actual.get(pid) != slot]
 
 
+def _read_kickoff_cache(path):
+    """Return (fetched_at_epoch_or_None, [datetime]) from cache/kickoffs.json, or (None, None)."""
+    if not path.exists():
+        return None, None
+    try:
+        raw = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None, None
+    if isinstance(raw, dict) and isinstance(raw.get("kickoffs"), list):
+        fetched_at = raw.get("fetched_at")
+        times = [datetime.fromisoformat(t) for t in raw["kickoffs"]]
+        return (float(fetched_at) if isinstance(fetched_at, (int, float)) else None), times
+    if isinstance(raw, list):
+        # Legacy list-only cache (relied on file mtime, which git/cp resets on GitHub Actions):
+        # treat as expired so it refreshes once, while keeping it as fallback if ESPN is unreachable.
+        return None, [datetime.fromisoformat(t) for t in raw]
+    return None, None
+
+
 def season_kickoffs(espn, path=SCHEDULE):
     """This season's NFL kickoffs, from a copy refreshed daily: the check-in runs every 15 minutes.
 
-    A stale copy beats none if ESPN can't be reached; with no copy at all, the error surfaces.
+    Freshness uses fetched_at inside the JSON (not filesystem mtime, which resets on every GitHub
+    Actions checkout/copy). A stale copy beats none if ESPN can't be reached; with no copy at all,
+    the error surfaces.
     """
-    if not path.exists() or time.time() - path.stat().st_mtime > SCHEDULE_MAX_AGE:
+    fetched_at, cached = _read_kickoff_cache(path)
+    if cached is None or fetched_at is None or time.time() - fetched_at > SCHEDULE_MAX_AGE:
         try:
-            times = espn.kickoffs()
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(json.dumps([t.isoformat() for t in times]))
+            times = [as_utc(t) for t in espn.kickoffs()]
+            atomic_write(path, json.dumps({"fetched_at": time.time(), "kickoffs": [t.isoformat() for t in times]}))
+            return times
         except (ESPNError, requests.exceptions.RequestException):
-            if not path.exists():
+            if cached is None:
                 raise
-    return [datetime.fromisoformat(t) for t in json.loads(path.read_text())]
+    return cached
 
 
 def game_time_soon(now, kickoffs):
     """Whether a game kicks off within KICKOFF_WINDOW, so its inactives are out or about to be."""
-    return any(now < kickoff <= now + KICKOFF_WINDOW for kickoff in kickoffs)
+    now_utc = as_utc(now)
+    return any(now_utc < as_utc(kickoff) <= now_utc + KICKOFF_WINDOW for kickoff in kickoffs)
 
 
 def main(live, force=False, near_kickoff=False):
     espn = ESPN.from_env()
-    if near_kickoff and not game_time_soon(datetime.now(), season_kickoffs(espn)):
+    if near_kickoff and not game_time_soon(datetime.now(timezone.utc), season_kickoffs(espn)):
         return   # nothing kicks off soon: print nothing, so run.sh leaves the log alone
     league = espn.league("mSettings", "mTeam")
     week = league["scoringPeriodId"]
@@ -466,6 +495,5 @@ if __name__ == "__main__":
     except ESPNError as error:
         message = f"Error: {error}"
         print(message, file=sys.stderr)
-        if "--live" in sys.argv:
-            mailer.alert("lineup run failed", message)
-        sys.exit(1)
+        alerted = "--live" in sys.argv and mailer.alert("lineup run failed", message)
+        sys.exit(2 if alerted else 1)

@@ -40,7 +40,7 @@ def test_a_date_belongs_to_the_season_that_started_before_it():
 
 
 def test_the_last_kickoff_of_a_week():
-    assert season.last_kickoff(schedule(), 17) == LAST_GAME
+    assert season.last_kickoff(schedule(), 17) == espn.as_utc(LAST_GAME)
     assert season.last_kickoff(schedule(), 16) is None
 
 

@@ -17,6 +17,8 @@
 
 const REPO = "hravikum/fantasy-football-bot";
 const MAX_AGE = 300; // seconds: an older request is refused, so a copied one can't be sent again later
+const INTERACTIVE_TIMEOUT_MS = 2500; // Slack requires an interactive response within 3 seconds
+const BACKGROUND_TIMEOUT_MS = 8000;  // waitUntil thread replies have a longer budget
 
 export default {
   async fetch(request, env, ctx) {
@@ -227,7 +229,13 @@ async function cancel(claim, where, env, ctx) {
 }
 
 async function say(channel, ts, text, env, ctx) {
-  const posting = slack("chat.postMessage", { channel, thread_ts: ts, unfurl_links: false, text }, env);
+  const posting = slack("chat.postMessage", { channel, thread_ts: ts, unfurl_links: false, text }, env,
+    BACKGROUND_TIMEOUT_MS).then((answer) => {
+    if (!answer.ok) {
+      console.log(`chat.postMessage failed: ${answer.error}`);
+    }
+    return answer;
+  });
   if (ctx && ctx.waitUntil) {
     ctx.waitUntil(posting); // Slack gets its answer now; the note follows a moment later
   } else {
@@ -257,36 +265,41 @@ async function submit(payload, env, ctx) {
   if (started.status !== 204) {
     return errors({ amount: `GitHub didn't start the bid (HTTP ${started.status}). Try again in a minute.` });
   }
-  const placing = slack("chat.postMessage", { channel: form.ch, thread_ts: form.ts, unfurl_links: false,
-    text: `Placing $${amount} on ${esc(form.n)}` + (drop === null ? "" : `, dropping ${esc(dropName)}`)
-      + "… the answer follows here in about half a minute." }, env);
-  if (ctx && ctx.waitUntil) {
-    ctx.waitUntil(placing); // the form closes now; the note follows a moment later
-  } else {
-    await placing;
-  }
+  await say(form.ch, form.ts, `Placing $${amount} on ${esc(form.n)}` + (drop === null ? "" : `, dropping ${esc(dropName)}`)
+    + "… the answer follows here in about half a minute.", env, ctx);
   return ok();
 }
 
 // The same request cron-job.org sends for the scheduled runs (timers.py), with the bid, change or cancel as
 // the job's input.
-function startClaim(args, env) {
-  return fetch(`https://api.github.com/repos/${REPO}/actions/workflows/bot.yml/dispatches`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "fantasy-bot-slack-worker",
-      "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: "main", inputs: { job: "claim", args: JSON.stringify(args) } }),
-  });
+async function startClaim(args, env) {
+  try {
+    return await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/bot.yml/dispatches`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "fantasy-bot-slack-worker",
+        "Content-Type": "application/json" },
+      body: JSON.stringify({ ref: "main", inputs: { job: "claim", args: JSON.stringify(args) } }),
+      signal: AbortSignal.timeout(INTERACTIVE_TIMEOUT_MS),
+    });
+  } catch (error) {
+    console.log(`GitHub dispatch failed: ${error && error.name ? error.name : error}`);
+    return { status: "timeout" };
+  }
 }
 
-async function slack(method, body, env) {
-  const resp = await fetch(`https://slack.com/api/${method}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
-    body: JSON.stringify(body),
-  });
-  return resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+async function slack(method, body, env, timeoutMs = INTERACTIVE_TIMEOUT_MS) {
+  try {
+    const resp = await fetch(`https://slack.com/api/${method}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+  } catch (error) {
+    return { ok: false, error: error && error.name ? error.name : String(error) };
+  }
 }
 
 function errors(byBlock) {
