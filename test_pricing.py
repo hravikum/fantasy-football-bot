@@ -443,6 +443,24 @@ def test_accuracy_collect_caps_at_final_scoring_period():
     assert week == 18 and rows == []
 
 
+def test_shared_faab_spent_and_atomic_csv_writers_leave_no_temp_files():
+    import lineup_test
+    assert waivers.faab_spent is bids.faab_spent
+    assert bids.faab_spent({"id": 7, "transactionCounter": {"acquisitionBudgetSpent": 0}}, {7: 23}) == 23
+    assert bids.faab_spent({"id": 7, "transactionCounter": {"acquisitionBudgetSpent": 30}}, {7: 23}) == 30
+
+    folder = Path(tempfile.mkdtemp())
+    claims_path = folder / "claims.csv"
+    accuracy_path = folder / "accuracy.csv"
+    auctions_path = folder / "auctions.csv"
+    lineups_path = folder / "lineups.csv"
+    assert claims.write_log([], claims_path) == 0 and claims_path.exists()
+    assert accuracy.write_log([], accuracy_path) == 0 and accuracy_path.exists()
+    assert auctions.write_log([], auctions_path) == 0 and auctions_path.exists()
+    assert lineup_test.write_log([], lineups_path) == 0 and lineups_path.exists()
+    assert list(folder.glob(".*.tmp")) == []
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

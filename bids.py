@@ -70,6 +70,12 @@ def all_bids(espn, week):
     return bids
 
 
+def faab_spent(team, spent_by_team):
+    """ESPN's spend counter reads zero in some leagues; executed claims are the honest record."""
+    counter = (team.get("transactionCounter") or {}).get("acquisitionBudgetSpent") or 0
+    return max(counter, spent_by_team.get(team["id"], 0))
+
+
 def _transactions(data):
     """Every transaction anywhere in an ESPN answer."""
     if isinstance(data, dict):

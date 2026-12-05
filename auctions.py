@@ -11,13 +11,14 @@ many each end of its range would have won.
 Usage: python3 auctions.py
 """
 import csv
+import io
 import sys
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from bids import all_bids, auctions, to_beat
-from espn import ESPN, ESPNError, as_utc, parse_roster_entry, to_eastern
+from espn import ESPN, ESPNError, as_utc, atomic_write, parse_roster_entry, to_eastern
 from waivers import POOL_LOG, percentile
 
 LOG = Path(__file__).with_name("logs") / "auctions.csv"
@@ -134,20 +135,20 @@ def report(name, week, found, now):
 
 def write_log(found, path=None):
     path = path or LOG
-    path.parent.mkdir(exist_ok=True)
-    with open(path, "w", newline="") as handle:          # rewritten each run: ESPN keeps the history
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
-        writer.writeheader()
-        for a in found:
-            seen = a.get("snapshot") or {}
-            writer.writerow({
-                "processed": a["processed"].isoformat(timespec="minutes"), "week": a["week"],
-                "player_id": a["player_id"], "player": a["player"], "position": a["position"],
-                "teams": a["teams"], "price": a["price"], "runner_up": a["runner_up"], "winner": a["winner"],
-                "your_bid": a["your_bid"], "to_beat": a.get("to_beat"),
-                "snapshot_at": seen["logged_at"].isoformat(timespec="minutes") if seen else None,
-                "percent_owned": seen.get("percent_owned"), "percent_change": seen.get("percent_change"),
-                "projection": seen.get("projection"), "band": seen.get("band"), "report_bid": seen.get("bid")})
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=FIELDS)
+    writer.writeheader()
+    for a in found:
+        seen = a.get("snapshot") or {}
+        writer.writerow({
+            "processed": a["processed"].isoformat(timespec="minutes"), "week": a["week"],
+            "player_id": a["player_id"], "player": a["player"], "position": a["position"],
+            "teams": a["teams"], "price": a["price"], "runner_up": a["runner_up"], "winner": a["winner"],
+            "your_bid": a["your_bid"], "to_beat": a.get("to_beat"),
+            "snapshot_at": seen["logged_at"].isoformat(timespec="minutes") if seen else None,
+            "percent_owned": seen.get("percent_owned"), "percent_change": seen.get("percent_change"),
+            "projection": seen.get("projection"), "band": seen.get("band"), "report_bid": seen.get("bid")})
+    atomic_write(path, buf.getvalue())
     return len(found)
 
 

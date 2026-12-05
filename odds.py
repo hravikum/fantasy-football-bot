@@ -78,6 +78,8 @@ def results(schedule, regular, with_median):
             else:
                 record[home][2] += 1
                 record[away][2] += 1
+                h2h[(home, away)] += 0.5
+                h2h[(away, home)] += 0.5
         for team, points in scores.items():
             record[team][3] += points
         if with_median:
@@ -164,7 +166,7 @@ class Model:
             points = [self.start[t][1] for t in self.teams]
             beat = Counter() if self.by_h2h else None
             for k, z in enumerate(draw):
-                score = [mean[k][i] + spread[k][i] * z[i] for i in range(n)]
+                score = [max(0.0, mean[k][i] + spread[k][i] * z[i]) for i in range(n)]
                 for a, b in pairs[k]:
                     if score[a] > score[b]:
                         won[a] += 1
@@ -209,8 +211,14 @@ class Model:
         ranked = []
         for record in sorted(tied, reverse=True):
             group = tied[record]
-            within = {i: sum(self.h2h.get((self.teams[i], self.teams[j]), 0) + (beat or {}).get((i, j), 0)
-                             for j in group if j != i) for i in group}
+            within = {}
+            for i in group:
+                wins_vs = sum(self.h2h.get((self.teams[i], self.teams[j]), 0) + (beat or {}).get((i, j), 0)
+                              for j in group if j != i)
+                losses_vs = sum(self.h2h.get((self.teams[j], self.teams[i]), 0) + (beat or {}).get((j, i), 0)
+                                for j in group if j != i)
+                games_vs = wins_vs + losses_vs
+                within[i] = wins_vs / games_vs if games_vs else 0.5
             ranked += sorted(group, key=lambda i: (-within[i], -points[i]))
         return ranked
 

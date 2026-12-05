@@ -219,6 +219,23 @@ def test_exact_matchup_tie_awards_half_win_and_two_week_period_variance_sums():
     assert facts["deadline"].tzinfo is not None, "deadline must be timezone-aware UTC"
 
 
+def test_three_way_h2h_tiebreak_uses_win_percentage_and_scores_clamp_at_zero():
+    # Teams 1, 2, 3 tied in record: team 1 went 1-1 vs {2, 3} (0.50), team 2 went 1-0 vs {1} (1.00),
+    # team 3 went 0-1 vs {1} (0.00). Team 2 must win the 3-way H2H tiebreak despite equal raw wins (1)
+    # and lower total points than team 1.
+    h2h = {(1, 3): 1, (2, 1): 1}
+    m = odds.Model([1, 2, 3], {1: (5.0, 1200.0), 2: (5.0, 1100.0), 3: (5.0, 1300.0)}, h2h,
+                   {}, {}, 25.0, False, "H2H_RECORD", spots=1, sims=10)
+    order = m.standings([5.0, 5.0, 5.0], [1200.0, 1100.0, 1300.0], None)
+    assert [m.teams[i] for i in order] == [2, 1, 3], [m.teams[i] for i in order]
+
+    # Negative simulated draws clamp at 0.0 so a zero-mean team never drops below 0 total points.
+    zero_m = odds.Model([1, 2], {1: (0.0, 0.0), 2: (0.0, 0.0)}, {}, {1: [(1, 2)]},
+                        {1: {1: (0.0, 1.0), 2: (100.0, 0.0)}}, 25.0, False, "TOTAL_POINTS_SCORED", spots=1, sims=20)
+    res = zero_m.run()
+    assert res[1][0] == 1.0 and res[2][1] == 1.0
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

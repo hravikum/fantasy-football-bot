@@ -379,6 +379,12 @@ def test_upgrade_writes_atomically_and_helpers_handle_missing_csv_columns():
     assert shadow.disagreements([sparse]) == []
 
 
+def test_shadow_nth_delegates_to_keepers_ordinal():
+    import keepers
+    for n in (1, 2, 3, 4, 11, 12, 13, 21, 22):
+        assert shadow._nth(n) == keepers.ordinal(n)
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

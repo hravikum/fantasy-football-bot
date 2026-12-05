@@ -71,10 +71,10 @@ def _per_game(player, weeks):
 
 
 def backfields(players):
-    """{pro_team: its running backs}."""
+    """{pro_team: its running backs} (excluding NFL free agents with pro_team == 0)."""
     rooms = {}
     for player in players:
-        if player["position"] == "RB":
+        if player["position"] == "RB" and player.get("pro_team"):
             rooms.setdefault(player["pro_team"], []).append(player)
     return rooms
 

@@ -22,12 +22,13 @@ Every roster row is written to logs/lineups.csv, so other methods can be tried o
 Usage: python3 lineup_test.py [season]     a past season, e.g. 2025, writes its own log
 """
 import csv
+import io
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 import values
-from espn import BENCH, ESPN, IR, ESPNError, parse_roster_entry
+from espn import BENCH, ESPN, IR, ESPNError, atomic_write, parse_roster_entry
 from lineup import plan
 
 LOG = Path(__file__).with_name("logs") / "lineups.csv"
@@ -162,15 +163,15 @@ def report(last, results):
 
 def write_log(rows, path=None):
     path = path or LOG
-    path.parent.mkdir(exist_ok=True)
-    with open(path, "w", newline="") as handle:          # rewritten each run: ESPN keeps the history
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({"week": row["week"], "team_id": row["team_id"], "mine": int(row["mine"]),
-                             "player_id": row["id"], "player": row["name"], "position": row["position"],
-                             "slot": row["slot"], "projected": row["projection"], "actual": row["actual"],
-                             "level": None if row["level"] is None else round(row["level"], 2)})
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=FIELDS)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({"week": row["week"], "team_id": row["team_id"], "mine": int(row["mine"]),
+                         "player_id": row["id"], "player": row["name"], "position": row["position"],
+                         "slot": row["slot"], "projected": row["projection"], "actual": row["actual"],
+                         "level": None if row["level"] is None else round(row["level"], 2)})
+    atomic_write(path, buf.getvalue())
     return len(rows)
 
 

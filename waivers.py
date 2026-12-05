@@ -1589,10 +1589,7 @@ def _slack_table(context):
     return rows, {number for number, name in enumerate(head) if name not in text_columns}
 
 
-def faab_spent(team, spent_by_team):
-    """ESPN's spend counter reads zero in some leagues; the claims themselves are the honest record."""
-    counter = team.get("transactionCounter", {}).get("acquisitionBudgetSpent") or 0
-    return max(counter, spent_by_team.get(team["id"], 0))
+faab_spent = bids.faab_spent
 
 
 def gather(espn, rate_shadow=False):

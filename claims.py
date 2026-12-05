@@ -7,11 +7,12 @@ split by kind (bids.py), and the report prints those prices itself.
 Usage: python3 claims.py
 """
 import csv
+import io
 import sys
 from collections import Counter
 from pathlib import Path
 
-from espn import ESPN, ESPNError
+from espn import ESPN, ESPNError, atomic_write
 from waivers import percentile
 
 LOG = Path(__file__).with_name("logs") / "claims.csv"
@@ -32,14 +33,14 @@ def collect(espn):
 
 def write_log(claims, path=None):
     path = path or LOG
-    path.parent.mkdir(exist_ok=True)
-    with open(path, "w", newline="") as handle:          # rewritten each run: ESPN is the record
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
-        writer.writeheader()
-        for claim in sorted(claims, key=lambda c: (c["week"], -c["bid"])):
-            writer.writerow({"processed": claim["processed"].isoformat(timespec="minutes")
-                             if claim["processed"] else "", "week": claim["week"],
-                             "team": claim["team"], "bid": claim["bid"], "player": claim["player"]})
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=FIELDS)
+    writer.writeheader()
+    for claim in sorted(claims, key=lambda c: (c["week"], -c["bid"])):
+        writer.writerow({"processed": claim["processed"].isoformat(timespec="minutes")
+                         if claim["processed"] else "", "week": claim["week"],
+                         "team": claim["team"], "bid": claim["bid"], "player": claim["player"]})
+    atomic_write(path, buf.getvalue())
     return len(claims)
 
 

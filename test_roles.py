@@ -271,6 +271,13 @@ def test_finished_weeks_handles_timezone_aware_utc_kickoffs_with_naive_or_aware_
     roles.finished_weeks(14, byes, games, datetime.now())
 
 
+def test_backfields_ignores_free_agents_without_an_nfl_team():
+    fa_rb = {"id": 1, "position": "RB", "pro_team": 0}
+    team_rb = {"id": 2, "position": "RB", "pro_team": 12}
+    rooms = roles.backfields([fa_rb, team_rb])
+    assert list(rooms) == [12] and 0 not in rooms
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

@@ -23,6 +23,7 @@ from datetime import date, datetime
 from pathlib import Path
 from statistics import fmean, median
 
+import keepers
 import mailer
 import rates
 import slack
@@ -426,8 +427,7 @@ def summary(rows, by_player):
 
 
 def _nth(number):
-    number = int(number)
-    return f"{number}{'th' if 10 <= number % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(number % 10, 'th')}"
+    return keepers.ordinal(int(number))
 
 
 def _picks_short(count, value):

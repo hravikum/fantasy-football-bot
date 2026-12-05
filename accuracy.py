@@ -7,11 +7,12 @@ worth in real points, which prices every upgrade the bar holds back.
 Usage: python3 accuracy.py [season]     a past season, e.g. 2025, writes its own log
 """
 import csv
+import io
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-from espn import ESPN, ESPNError, parse_roster_entry
+from espn import ESPN, ESPNError, atomic_write, parse_roster_entry
 from lineup import MIN_GAIN
 
 LOG = Path(__file__).with_name("logs") / "accuracy.csv"
@@ -118,11 +119,11 @@ def report(week, rows, summary):
 
 def write_log(rows, path=None):
     path = path or LOG
-    path.parent.mkdir(exist_ok=True)
-    with open(path, "w", newline="") as handle:          # rewritten each run: ESPN keeps the history
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
-        writer.writeheader()
-        writer.writerows(sorted(rows, key=lambda r: (r["week"], r["position"], r["player"])))
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=FIELDS)
+    writer.writeheader()
+    writer.writerows(sorted(rows, key=lambda r: (r["week"], r["position"], r["player"])))
+    atomic_write(path, buf.getvalue())
     return len(rows)
 
 
