@@ -451,3 +451,16 @@ ESPN's season projection is used as it is: tight ends, kickers and defenses.
 Bid on a player's card in Slack places a claim in ESPN for the amount you type, or place one yourself in ESPN. The bot never bids on its own.
 exit 0
 
+--- 2026-12-05 09:05:33 lineup.py --live ---
+Week 13 lineup
+
+Current starters project 117.1
+Best legal lineup projects 117.1  (+0.0)
+
+Already the best legal lineup. No moves.
+
+NEEDS YOU: Keaton Mitchell is off IR (ACTIVE) and there is no roster spot for him. ESPN can block add/drops until you drop someone.
+Watch: Harold Fannin Jr. would start and is listed QUESTIONABLE
+Watch: Carnell Tate would start and is listed QUESTIONABLE
+exit 0
+
