@@ -3,7 +3,9 @@ import sys
 from datetime import datetime
 
 import rates
+import rate_test
 import values
+from espn import EASTERN
 from test_values import SEASON, line
 
 PLAYERS = "gsis_id,espn_id,display_name\n00-1,101,Back One\n00-2,102.0,Receiver Two\n00-3,,Nobody\n"
@@ -115,7 +117,7 @@ def test_kickoffs_come_from_the_schedule():
     weekly = "\n".join([HEADER.replace("season,", "season,game_id,"),
                         weekly_row(1, "00-1", "BUF", expected=8).replace(f"{SEASON},", f"{SEASON},2026_01_BUF_MIA,", 1)])
     found, _, _ = rates.join(PLAYERS, weekly, schedule)
-    assert found[101][1][2] == datetime(2026, 9, 13, 13, 0)
+    assert found[101][1][2] == datetime(2026, 9, 13, 13, 0, tzinfo=EASTERN)
     assert rates.join(PLAYERS, weekly)[0][101][1][2] is None, "no schedule, no kickoff"
 
 
@@ -137,6 +139,48 @@ def test_without_kickoffs_a_late_run_skips_its_own_week():
 
 def test_the_weights_are_the_ones_rate_test_chose():
     assert rates.OPPORTUNITY_GAMES == {"RB": 2, "WR": 2} and rates.EFFICIENCY_GAMES == {"RB": 16, "WR": 32}
+
+
+def test_nan_inf_postseason_and_midseason_trades_in_rates_join():
+    row = dict.fromkeys([*rates.SCORING, *[f"{s}_exp" for s in rates.SCORING], *rates.FUMBLES], "0")
+    row.update(rush_yards_gained="NaN", rec_yards_gained="inf", receptions_exp="-inf", rush_touchdown="1")
+    expected, scored = rates.game_points(row)
+    assert expected == 0.0 and scored == 6.0, (expected, scored)
+
+    # Player 101 plays for BUF in weeks 1-2 (BUF bye week 3), traded to KC in week 4 (KC bye week 5),
+    # plus a week 19 postseason row that must be ignored.
+    weekly = "\n".join([
+        HEADER,
+        weekly_row(1, "00-1", "BUF", expected=8),
+        weekly_row(2, "00-1", "BUF", expected=8),
+        weekly_row(3, "00-9", "KC", expected=5),    # BUF on bye week 3, KC plays week 3
+        weekly_row(4, "00-1", "KC", expected=9),    # traded to KC
+        weekly_row(5, "00-9", "BUF", expected=5),   # KC on bye week 5, BUF plays week 5
+        weekly_row(6, "00-9", "KC", expected=5),    # KC plays week 6 (101 missed/0 touches)
+        weekly_row(19, "00-1", "KC", expected=12),  # postseason row -> ignored
+    ])
+    found, played, latest = rates.join(PLAYERS, weekly)
+    assert latest == 6 and 19 not in found[101]
+    assert played[101] == {1, 2, 4, 6}, f"mid-season trade tracks per-week team byes: {played[101]}"
+
+
+def test_scored_after_handles_aware_utc_logged_at_against_eastern_kickoffs():
+    # TNF kickoff Thu Oct 8 20:15 ET == Fri Oct 9 00:15 UTC.
+    tnf = datetime(2026, 10, 8, 20, 15, tzinfo=EASTERN)
+    sun = datetime(2026, 10, 18, 13, 0, tzinfo=EASTERN)
+    weeks = {5: (5.0, 8.0, tnf), 6: (5.0, 9.0, sun)}
+    # 20:00 ET == 00:00 UTC next day -> before TNF kickoff -> includes week 5.
+    assert rates.scored_after(weeks, 5, "2026-10-09T00:00:00+00:00", 4) == [8.0, 9.0]
+    # 20:30 ET == 00:30 UTC next day -> after TNF kickoff -> excludes week 5.
+    assert rates.scored_after(weeks, 5, "2026-10-09T00:30:00+00:00", 4) == [9.0]
+    # Without kickoff: 00:30 UTC Fri is Thu 20:30 ET (not before_the_week) -> excludes week 5.
+    assert rates.scored_after({5: (5.0, 8.0), 6: (5.0, 9.0)}, 5, "2026-10-09T00:30:00+00:00", 4) == [9.0]
+
+
+def test_rate_test_ranks_midranks_and_zero_variance_guards():
+    assert rate_test.ranks([10, 20, 20, 30]) == [0.0, 1.5, 1.5, 3.0]
+    assert rate_test.rank_correlation([5, 5, 5], [1, 2, 3]) == 0.0
+    assert rate_test.regression([(5.0, 2.0), (5.0, 4.0)]) == (3.0, 0.0)
 
 
 if __name__ == "__main__":

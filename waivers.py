@@ -33,7 +33,7 @@ import roles
 import slack
 import snaps
 import values
-from espn import (BENCH, ESPN, IR, PRO_TEAMS, SLOT_NAMES, SLOT_ORDER, ESPNError, droppable,
+from espn import (BENCH, ESPN, IR, PRO_TEAMS, SLOT_NAMES, SLOT_ORDER, ESPNError, as_utc, droppable,
                   parse_roster_entry, to_eastern)
 from lineup import CANT_PLAY, expected_points, plan, starters_total
 from values import GAMES_PER_SEASON, season_pace
@@ -85,14 +85,16 @@ def surplus(player, replacement):
     return season_pace(player) - replacement.get(player["position"], 0)
 
 
-def schedule_ahead(games, byes, week, lookahead=LOOKAHEAD):
-    """[(week, teams playing)] for this week and the next LOOKAHEAD (trades look further).
+def schedule_ahead(games, byes, week, lookahead=LOOKAHEAD, final_week=None):
+    """[(week, teams playing)] for this week and the next LOOKAHEAD (trades look further),
+    capped at final_week when known so playoff runs never score phantom post-championship weeks.
 
     This week uses the real schedule. For later weeks, all that matters is who is on bye.
     """
     teams = set(byes) | set(games)
+    last = week + lookahead if final_week is None else min(week + lookahead, final_week)
     horizon = [(week, games)]
-    for future in range(week + 1, week + 1 + lookahead):
+    for future in range(week + 1, last + 1):
         horizon.append((future, {team: None for team in teams if future not in byes.get(team, set())}))
     return horizon
 
@@ -156,9 +158,10 @@ def lock_started(pool, games, now):
 
     Without this, Monday's report still counted points from games that were already over.
     """
+    now_utc = as_utc(now)
     for free_agent in pool:
         kickoff = (games.get(free_agent["pro_team"]) or (None, None))[1]
-        free_agent["locked"] = bool(kickoff and kickoff <= now)
+        free_agent["locked"] = bool(kickoff and as_utc(kickoff) <= now_utc)
 
 
 def held(candidate):
@@ -229,14 +232,16 @@ def kicker_weeks(by_week, roster, kicker, dropped, horizon):
             for points, (_, games) in zip(by_week, horizon)]
 
 
-def score_pool(roster, pool, slot_counts, games, byes=None, week=0, drops=None):
+def score_pool(roster, pool, slot_counts, games, byes=None, week=0, drops=None, final_week=None):
     """Every free agent ranked by what he adds over the next few weeks, after the drop he costs.
 
     The window counts byes on both sides: your players' byes open the holes he could fill,
     and his own bye means he fills nothing that week. drops: {free agent id: the player to drop
     for him, or None}, for a claim whose drop is already chosen (a pending claim's).
+    When final_week is given, the horizon stops at final_week and season_gain scales by remaining
+    weeks (0 in Championship week, when weeks_left <= 1).
     """
-    horizon = schedule_ahead(games, byes, week) if byes is not None else [(week, games)]
+    horizon = schedule_ahead(games, byes, week, final_week=final_week) if byes is not None else [(week, games)]
     bases = [lineup_value_and_holes(projected_for(roster, w, week), slot_counts, g) for w, g in horizon]
     every_team = {p["pro_team"]: (0, None) for p in roster + pool}
     season_base = best_lineup_value(season_view(roster), slot_counts, every_team)
@@ -257,7 +262,12 @@ def score_pool(roster, pool, slot_counts, games, byes=None, week=0, drops=None):
         by_week = swap_value(roster, free_agent, dropped, slot_counts, horizon, week, bases)
         if free_agent["position"] == "K":
             by_week = kicker_weeks(by_week, roster, free_agent, dropped, horizon)
-        season_gain = best_lineup_value(season_view(roster + [free_agent]), slot_counts, every_team) - season_base
+        raw_season_gain = best_lineup_value(season_view(roster + [free_agent]), slot_counts, every_team) - season_base
+        if final_week is None:
+            season_gain = raw_season_gain
+        else:
+            weeks_left = max(final_week - week + 1, 0)
+            season_gain = 0.0 if weeks_left <= 1 else raw_season_gain * (weeks_left / GAMES_PER_SEASON)
         scored.append(dict(free_agent,
                            gain=round(by_week[0], 1),
                            ahead_gain=round(sum(by_week), 1),
@@ -325,24 +335,42 @@ def bid_band(candidate):
 def winning_bid(prices, share):
     """The smallest whole-dollar bid that would have beaten at least that share of these prices."""
     ordered = sorted(prices)
+    if not ordered:
+        return 0
     return int(ordered[math.ceil(share * len(ordered)) - 1]) + 1
 
 
-def suggest_bid(candidate, budget_left, minimum_bid, past=None):
+def suggest_bid(candidate, budget_left, minimum_bid, past=None, max_rival=None):
     """What to bid: what past claims of his kind took to win, at the odds his band calls for.
 
     past: {kind: [prices to beat]} from bids.history. Until this league has priced enough claims
-    of his kind, falls back to a share of the budget.
+    of his kind, falls back to a share of the budget. When max_rival is given (from reconciled
+    rival FAAB spend), bids never exceed max_rival + 1.
     """
+    budget_left = max(0, budget_left)
+    if budget_left < minimum_bid:
+        return 0, 0
+    cap = budget_left if max_rival is None else max(minimum_bid, min(budget_left, max(max_rival, 0) + 1))
     band = bid_band(candidate)
     if band == 3:
-        return minimum_bid, max(minimum_bid, 1)
+        return minimum_bid, min(max(minimum_bid, 1), cap)
     prices = (past or {}).get(bids.kind_of(candidate), ())
     if len(prices) >= MIN_CLAIMS:
         low, high = (winning_bid(prices, share) for share in (STASH if band == 2 else STARTER))
     else:
         low, high = round(budget_left * BANDS[band][0]), round(budget_left * BANDS[band][1])
-    return max(minimum_bid, min(low, budget_left)), max(minimum_bid, min(high, budget_left))
+    return max(minimum_bid, min(low, cap)), max(minimum_bid, min(high, cap))
+
+
+def _drop_order(players, roster, replacement):
+    """Order droppable candidates cheapest first, hard-protecting your #1 keeper and soft-protecting
+    all other positive-surplus keepers behind non-keepers."""
+    best_keeper, _ = keepers.best(roster)
+    protected_id = best_keeper["id"] if best_keeper is not None else None
+    return sorted(
+        (p for p in players if p["id"] != protected_id),
+        key=lambda p: (keepers.surplus(p) > 0, keepers.surplus(p), surplus(p, replacement), season_pace(p)),
+    )
 
 
 def drop_candidates(roster, target, slot_counts, horizon, this_week, replacement=None, count=3):
@@ -351,21 +379,25 @@ def drop_candidates(roster, target, slot_counts, horizon, this_week, replacement
     A drop is offered only if it opens no new hole in any week of the look-ahead, so it
     can't cost you your only kicker, or the receiver who covers a bye three weeks out. A player
     you have a pending claim on (planning_roster) isn't yours yet, so he is never a drop, here or
-    in drop_for.
+    in drop_for. Your #1 keeper is hard-protected; other positive-surplus keepers are dropped
+    only after non-keepers.
     """
     replacement = replacement or {}
-    spare = sorted((p for p in roster if target[p["id"]] == BENCH and not p.get("claim")),
-                   key=lambda p: (surplus(p, replacement), season_pace(p)))
+    spare = _drop_order(
+        (p for p in roster if target[p["id"]] == BENCH and droppable(p) and not p.get("claim")),
+        roster,
+        replacement,
+    )
     holes = [sum(shortfalls(projected_for(roster, w, this_week), slot_counts, g).values()) for w, g in horizon]
-    droppable = []
+    droppable_list = []
     for person in spare:
         rest = [p for p in roster if p["id"] != person["id"]]
         after = [sum(shortfalls(projected_for(rest, w, this_week), slot_counts, g).values()) for w, g in horizon]
         if all(a <= b for a, b in zip(after, holes)):
-            droppable.append(person)
-        if len(droppable) == count:
+            droppable_list.append(person)
+        if len(droppable_list) == count:
             break
-    return droppable
+    return droppable_list
 
 
 def drop_for(candidate, roster, slot_counts, horizon, this_week, replacement):
@@ -384,19 +416,31 @@ def drop_for(candidate, roster, slot_counts, horizon, this_week, replacement):
     A quarterback is paid for with a quarterback once you carry more than the lineup starts, since
     a third one never plays. On Dec 2 Baker Mayfield was offered for Emari Demercado with two
     quarterbacks already on the roster, as Justin Herbert had been for Marvin Harrison Jr. in November.
+
+    Same-position drops must still be legally droppable (not a locked starter and not on IR).
+    Your #1 keeper is hard-protected; secondary positive-surplus keepers are a fallback tier.
     """
-    same = sorted((p for p in roster if p["position"] == candidate["position"] and not p.get("claim")),
-                  key=lambda p: (surplus(p, replacement), season_pace(p)))
-    carried = sum(1 for p in roster if p["position"] == candidate["position"])
+    same = _drop_order(
+        (p for p in roster if p["position"] == candidate["position"] and p["slot"] != IR
+         and droppable(p) and not p.get("claim")),
+        roster,
+        replacement,
+    )
+    carried = sum(1 for p in roster if p["position"] == candidate["position"] and p["slot"] != IR)
     full_at_qb = candidate["position"] == "QB" and carried > slot_counts.get(QB_SLOT, 1)
-    if same and (candidate["position"] in STREAM_ONLY or full_at_qb):
+    if candidate["position"] in STREAM_ONLY and carried:
+        return same[0] if same else None
+    if full_at_qb and same:
         return same[0]
     joined = roster + [candidate]
     placed, _ = plan(joined, slot_counts, horizon[0][1])
     holes = [sum(shortfalls(projected_for(joined, w, this_week), slot_counts, g).values()) for w, g in horizon]
-    spare = sorted((p for p in joined if p["id"] != candidate["id"] and placed[p["id"]] == BENCH
-                    and not p.get("claim")),
-                   key=lambda p: (surplus(p, replacement), season_pace(p)))
+    spare = _drop_order(
+        (p for p in joined if p["id"] != candidate["id"] and placed[p["id"]] == BENCH
+         and droppable(p) and not p.get("claim")),
+        roster,
+        replacement,
+    )
     for person in spare:
         rest = [p for p in joined if p["id"] != person["id"]]
         after = [sum(shortfalls(projected_for(rest, w, this_week), slot_counts, g).values()) for w, g in horizon]
@@ -455,34 +499,61 @@ CLAIMS_UNREAD = "Your pending claims couldn't be read from ESPN today, so this r
 
 
 def planning_roster(roster, claims, claimed):
-    """Your roster as it will be if every pending claim goes through: each drop gone, each add on the bench.
+    """Your roster as it will be if every executable pending claim goes through: each drop gone,
+    each add on the bench. Copies player dicts rather than mutating pool entries in place.
 
-    claimed: {player id: the claimed player, from the pool}; each is marked with his claim. A claim that
-    loses shows up in the next morning's report, which plans from the roster as it is then. Planning as if
-    they lose would offer the same drop for another claim (ESPN fails the second once he's gone), fill one
-    hole twice, price bids with FAAB already promised, and list for a bid a player you already have a
-    claim on.
+    If two pending claims share the same drop_id, ESPN runs only the first (by subOrder) and fails
+    the later one with FAILED_PLAYERALREADYDROPPED, so only the first is added to the active
+    planning roster while every claim is still kept for judge_claims().
     """
-    joining = []
+    joining, used_drops = [], set()
     for claim in claims:
         player = claimed.get(claim["player_id"])
         if player is None:   # no longer a free agent, so the claim can't go through
             print(f"(pending claim on player {claim['player_id']} skipped: ESPN no longer lists him as available)")
             continue
-        player.update(claim=claim, slot=BENCH)
-        joining.append(player)
-    gone = {p["claim"]["drop_id"] for p in joining}
+        drop_id = claim.get("drop_id")
+        shared = bool(drop_id and drop_id in used_drops)
+        if drop_id:
+            used_drops.add(drop_id)
+        joining.append(dict(player, claim=claim, slot=BENCH, shared_drop=shared))
+    gone = {p["claim"]["drop_id"] for p in joining if p["claim"].get("drop_id")}
     return [p for p in roster if p["id"] not in gone] + joining
 
 
-def judge_claims(planned, roster, slot_counts, games, byes, week):
+def claim_warnings(judged, budget_left):
+    """Warnings when pending claims over-commit FAAB or two claims share the same drop."""
+    warnings = []
+    committed = sum(j["claim"]["bid"] for j in judged)
+    if committed > budget_left:
+        warnings.append(f"Together your pending bids come to ${committed}, more than your ${budget_left} FAAB: "
+                        "if they all win, the last to run fails.")
+    by_drop = {}
+    for j in judged:
+        drop_id = j["claim"].get("drop_id")
+        if drop_id:
+            by_drop.setdefault(drop_id, []).append(j)
+    for drop_id, sharing in by_drop.items():
+        if len(sharing) > 1:
+            drop_name = (sharing[0].get("drop") or {}).get("name") or f"player {drop_id}"
+            names = " and ".join(j["name"] for j in sharing)
+            warnings.append(f"{drop_name} is the drop on your claims on {names}: "
+                            "whichever ESPN runs first takes him, and the others fail.")
+    return warnings
+
+
+def judge_claims(planned, roster, slot_counts, games, byes, week, final_week=None):
     """Each pending claim scored as if it were new: what he adds after his own drop, against your roster
-    with every other pending claim through. A player ruled out can't be scored, so he gets nothing."""
+    with every other non-conflicting pending claim through. A player ruled out can't be scored."""
     judged, by_id = [], {p["id"]: p for p in roster}
+    active_planned = [p for p in planned if not p.get("shared_drop")]
     for player in (p for p in planned if p.get("claim")):
         drop = by_id.get(player["claim"]["drop_id"])
-        base = [p for p in planned if p["id"] != player["id"]] + ([drop] if drop else [])
-        scored = score_pool(base, [player], slot_counts, games, byes, week, drops={player["id"]: drop})
+        base = [p for p in active_planned if p["id"] != player["id"]]
+        if drop and not any(p["id"] == drop["id"] for p in base):
+            base.append(drop)
+        scored = score_pool(base, [player], slot_counts, games, byes, week, drops={player["id"]: drop},
+                            final_week=final_week)
         judged.append(scored[0] if scored else dict(player, gain=0.0, ahead_gain=0.0, by_week=[], weeks_helped=0,
                                                      season_gain=0, drop=drop, would_start=False))
     return judged
@@ -561,12 +632,14 @@ def claim_lines(judged, context):
 
 
 def claims_note(context, buttons=False):
-    """What the pending claims tie up, and that the rest of the report counts them as won."""
+    """What the pending claims tie up, any FAAB/drop clashes, and that the rest of the report counts them as won."""
     left, committed = context["budget_left"], context.get("committed", 0)
-    return (f"${committed} of your ${left} FAAB is in these bids, so ${max(left - committed, 0)} is free to bid. "
+    note = (f"${committed} of your ${left} FAAB is in these bids, so ${max(left - committed, 0)} is free to bid. "
             "The rest of this report assumes each one goes through; a loss shows up the next morning. "
             + ("Change bid or Cancel claim does it in ESPN, or do it there yourself." if buttons
                else "Change or cancel a claim in ESPN."))
+    warnings = claim_warnings(context.get("claims") or (), left)
+    return note + (" " + " ".join(f"WARNING: {w}" for w in warnings) if warnings else "")
 
 
 def claim_button(judged, context):
@@ -1516,10 +1589,7 @@ def _slack_table(context):
     return rows, {number for number, name in enumerate(head) if name not in text_columns}
 
 
-def faab_spent(team, spent_by_team):
-    """ESPN's spend counter reads zero in some leagues; the claims themselves are the honest record."""
-    counter = team.get("transactionCounter", {}).get("acquisitionBudgetSpent") or 0
-    return max(counter, spent_by_team.get(team["id"], 0))
+faab_spent = bids.faab_spent
 
 
 def gather(espn, rate_shadow=False):
@@ -1531,7 +1601,8 @@ def gather(espn, rate_shadow=False):
     roster = [parse_roster_entry(e, week, espn.season) for e in espn.roster_entries(team["id"], week)]
     games = espn.pro_games(week)
     byes = espn.bye_weeks()
-    horizon = schedule_ahead(games, byes, week)
+    final_week = (league.get("status") or {}).get("finalScoringPeriod") or None
+    horizon = schedule_ahead(games, byes, week, final_week=final_week)
 
     acquisition = settings["acquisitionSettings"]
     budget = acquisition.get("acquisitionBudget", 0)
@@ -1541,8 +1612,13 @@ def gather(espn, rate_shadow=False):
     for claim in claims:
         spent_by_team[claim["team_id"]] += claim["bid"]
     spent = faab_spent(team, spent_by_team)
-    rivals = [budget - faab_spent(t, spent_by_team) for t in league["teams"] if t["id"] != team["id"]]
-    budget_left = budget - spent
+    rivals = [max(0, budget - faab_spent(t, spent_by_team)) for t in league["teams"] if t["id"] != team["id"]]
+    budget_left = max(0, budget - spent)
+    rivals_reconciled = bool(rivals) and (
+        bool(claims) or week <= 1
+        or any((t.get("transactionCounter") or {}).get("acquisitionBudgetSpent") for t in league["teams"])
+    )
+    max_rival = max(rivals) if rivals_reconciled else None
     last = bids.last_night(every_bid, team["id"], datetime.now(timezone.utc))
 
     pool = espn.free_agents(week, POOL_SIZE)
@@ -1557,10 +1633,9 @@ def gather(espn, rate_shadow=False):
     except Exception as problem:  # broad on purpose: the report goes on, saying it couldn't see them
         print(f"(pending claims unavailable: {type(problem).__name__}: {problem}); report plans as if there were none")
         pending, claimed = None, {}
-    planned = planning_roster(roster, pending or [], claimed)
     rest = [p for p in pool if p["id"] not in claimed]
     committed = sum(claim["bid"] for claim in pending or [] if claim["player_id"] in claimed)
-    lock_started(pool, games, datetime.now())
+    lock_started(pool, games, datetime.now(timezone.utc))
     rival_backs, cards = [], {}
     try:
         # A lead back is nearly always on someone's roster, so the role rule needs every team's backs.
@@ -1581,18 +1656,7 @@ def gather(espn, rate_shadow=False):
             results = [bids.result_line(r, known, teams) for r in last]
         except Exception as problem:  # broad on purpose: a missing extra must not stop the report
             print(f"(last night's claims unavailable: {type(problem).__name__}: {problem}); report continues without them")
-    keeper_best, keeper_watch = None, []
-    try:
-        values_by_id = keepers.load()
-        draft = espn.league("mDraftDetail").get("draftDetail", {})
-        kept, drafted = keepers.kept_rounds(draft), keepers.drafted_rounds(draft)
-        for group in (roster, pool):
-            keepers.attach(group, values_by_id, kept, len(league["teams"]), drafted)
-        keeper_best, keeper_watch = keepers.watch(rest, planned)
-        keepers.watch(list(claimed.values()), roster)   # a claim placed for a keeper is judged as one
-    except Exception as problem:  # broad on purpose: a missing extra must not stop the report
-        print(f"(keeper watch unavailable: {type(problem).__name__}: {problem}); report continues without it")
-    team_weeks = roles.finished_weeks(week, byes, games, datetime.now())
+    team_weeks = roles.finished_weeks(week, byes, games, datetime.now(timezone.utc))
     try:
         roles.mark(pool, roster + rival_backs, cards, espn.season, team_weeks)
     except Exception as problem:  # broad on purpose: a missing extra must not stop the report
@@ -1601,11 +1665,29 @@ def gather(espn, rate_shadow=False):
     try:
         bids.mark(pool, cards, espn.season, week, team_weeks)
         past = bids.history(espn, every_bid, team["id"], cards)
-    except Exception as problem:  # broad on purpose: a missing extra must not stop the report
+    except Exception as problem:  # broad on purpose: a claim prices unavailable must not stop the report
         print(f"(claim prices unavailable: {type(problem).__name__}: {problem}); bids fall back to budget shares")
-    scored = score_pool(planned, rest, slot_counts, games, byes, week)
+    keeper_best, keeper_watch, keepers_ready = None, [], False
     try:
-        judged = judge_claims(planned, roster, slot_counts, games, byes, week)
+        values_by_id = keepers.load()
+        draft = espn.league("mDraftDetail").get("draftDetail", {})
+        if not draft.get("picks"):
+            print("(keeper watch skipped: ESPN returned no draft picks)")
+        else:
+            kept, drafted = keepers.kept_rounds(draft), keepers.drafted_rounds(draft)
+            for group in (roster, pool):
+                keepers.attach(group, values_by_id, kept, len(league["teams"]), drafted)
+            keepers.watch(list(claimed.values()), roster)   # a claim placed for a keeper is judged as one
+            keepers_ready = True
+    except Exception as problem:  # broad on purpose: a missing extra must not stop the report
+        print(f"(keeper watch unavailable: {type(problem).__name__}: {problem}); report continues without it")
+    planned = planning_roster(roster, pending or [], claimed)
+    active_planned = [p for p in planned if not p.get("shared_drop")]
+    if keepers_ready:
+        keeper_best, keeper_watch = keepers.watch(rest, active_planned)
+    scored = score_pool(active_planned, rest, slot_counts, games, byes, week, final_week=final_week)
+    try:
+        judged = judge_claims(planned, roster, slot_counts, games, byes, week, final_week=final_week)
     except Exception as problem:  # broad on purpose: a missing extra must not stop the report
         print(f"(pending claims couldn't be judged: {type(problem).__name__}: {problem}); report lists none")
         judged = []
@@ -1619,36 +1701,36 @@ def gather(espn, rate_shadow=False):
     shortlist = shortlist_from(scored)
     free_to_bid = max(budget_left - committed, 0)
     for candidate in shortlist:
-        candidate["bid"] = suggest_bid(candidate, free_to_bid, acquisition.get("minimumBid", 0), past)
+        candidate["bid"] = suggest_bid(candidate, free_to_bid, acquisition.get("minimumBid", 0), past,
+                                       max_rival=max_rival)
     for candidate in judged:   # what his claim would be priced at today, with its own bid back in the pot
         candidate["bid"] = suggest_bid(candidate, free_to_bid + candidate["claim"]["bid"],
-                                       acquisition.get("minimumBid", 0), past)
+                                       acquisition.get("minimumBid", 0), past, max_rival=max_rival)
         candidate["verdict"] = claim_verdict(candidate)
     log_pool(week, pool, scored + judged)
     if rate_shadow:
         import shadow   # here rather than at the top: shadow imports this module
         try:
-            print(shadow.record(espn, league, team["id"], planned, rest, cards, slot_counts, games, byes, week,
+            print(shadow.record(espn, league, team["id"], active_planned, rest, cards, slot_counts, games, byes, week,
                                 scored, shortlist))
         except Exception as problem:  # broad on purpose: a shadow must not stop the report
             print(f"(rate shadow failed: {type(problem).__name__}: {problem}); report continues without it")
     runs = waiver_runs(claim["processed"] for claim in claims if claim["processed"])
 
-    final_week = (league.get("status") or {}).get("finalScoringPeriod") or 0
-    planned_target, _ = plan(planned, slot_counts, games)
+    planned_target, _ = plan(active_planned, slot_counts, games)
     return {
         "week": week, "budget": budget, "budget_left": budget_left,
-        "weeks_left": max(final_week - week + 1, 0),   # 0 when ESPN doesn't say when the season ends
+        "weeks_left": max((final_week or 0) - week + 1, 0),   # 0 when ESPN doesn't say when the season ends
         "minimum_bid": acquisition.get("minimumBid", 0), "rivals": rivals,
         "last_runs": runs, "past_claims": past,
         "results": results, "record": bids.season_record(every_bid, team["id"]),
         "keeper_best": keeper_best, "keeper_watch": keeper_watch,
         "claims": judged, "claims_unread": pending is None, "committed": committed,
-        "holes_now": holes_now(planned, slot_counts, games, week),
-        "gaps": bye_gaps(planned, slot_counts, horizon, week, scored),
+        "holes_now": holes_now(active_planned, slot_counts, games, week),
+        "gaps": bye_gaps(active_planned, slot_counts, horizon, week, scored),
         "candidates": shortlist,
-        "drops": drop_candidates(planned, planned_target, slot_counts, horizon, week, replacement_level(scored)),
-        "roster": planned, "target": planned_target,   # every pending claim through (planning_roster)
+        "drops": drop_candidates(active_planned, planned_target, slot_counts, horizon, week, replacement_level(scored)),
+        "roster": active_planned, "target": planned_target,   # every executable pending claim through
         "games": games,
     }
 

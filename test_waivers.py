@@ -1205,15 +1205,17 @@ def test_a_player_you_have_claimed_is_not_listed_again_and_his_drop_is_spoken_fo
     claimed, other = free_agent("WR", 14.0, season=238.0), free_agent("WR", 13.5, season=230.0)
     claims = [pending_claim(claimed, 1, drop=roster["bench_rb"])]
     planned = waivers.planning_roster(list(roster.values()), claims, {claimed["id"]: claimed})
-    assert claimed in planned and roster["bench_rb"] not in planned, "planned as if the claim goes through"
-    assert claimed["claim"] is claims[0] and claimed["slot"] == BENCH
+    planned_claimed = next((p for p in planned if p["id"] == claimed["id"]), None)
+    assert planned_claimed is not None and roster["bench_rb"] not in planned, "planned as if the claim goes through"
+    assert planned_claimed["claim"] is claims[0] and planned_claimed["slot"] == BENCH
+    assert "claim" not in claimed, "planning_roster must not mutate pool entries in place"
     scored = waivers.score_pool(planned, [other], SLOTS, GAMES)
     assert [c["id"] for c in scored] == [other["id"]]
     assert scored[0]["drop"]["id"] not in (claimed["id"], roster["bench_rb"]["id"]), \
         "a claimed player isn't yours to drop yet, and his drop is already promised"
     target, _ = plan(planned, SLOTS, GAMES)
     drops = waivers.drop_candidates(planned, target, SLOTS, [(0, GAMES)], 0)
-    assert claimed not in drops and roster["bench_rb"] not in drops
+    assert all(d["id"] not in (claimed["id"], roster["bench_rb"]["id"]) for d in drops)
 
 
 def test_a_claim_on_someone_espn_no_longer_lists_is_not_planned_on():
@@ -1685,6 +1687,111 @@ def test_slack_layout_never_exceeds_fifty_blocks_and_preserves_buttons():
         assert any(b.get("type") == "actions" for b in blocks), "pending claim buttons preserved"
     finally:
         del os.environ["SLACK_BUTTONS"]
+
+
+def test_lock_started_handles_timezone_aware_utc_kickoffs_with_naive_or_aware_now():
+    from datetime import datetime, timedelta, timezone
+    started = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    later = started + timedelta(hours=3)
+    pool = [{"id": 1, "pro_team": 1}, {"id": 2, "pro_team": 2}, {"id": 3, "pro_team": 3}]
+    games = {1: (99, started), 2: (99, later)}
+    waivers.lock_started(pool, games, started + timedelta(minutes=10))
+    assert pool[0]["locked"] is True and pool[1]["locked"] is False and pool[2]["locked"] is False
+    # Also verify naive now against aware UTC kickoffs never raises TypeError.
+    waivers.lock_started(pool, games, datetime.now())
+
+
+def test_playoff_horizon_caps_at_final_week_and_scales_season_gain():
+    games = {t: (99, None) for t in range(1, 35)}
+    byes = {t: set() for t in range(1, 35)}
+    assert [w for w, _ in waivers.schedule_ahead(games, byes, 14, final_week=17)] == [14, 15, 16, 17]
+    assert [w for w, _ in waivers.schedule_ahead(games, byes, 16, final_week=17)] == [16, 17]
+    assert [w for w, _ in waivers.schedule_ahead(games, byes, 17, final_week=17)] == [17]
+
+    roster = list(spread(full_roster()).values())
+    upgrade = on_team(free_agent("WR", 18.0, season=255.0), 30)   # +34+ full-season pace over WR2
+    wk17 = waivers.score_pool(roster, [upgrade], SLOTS, games, byes, week=17, final_week=17)[0]
+    assert len(wk17["by_week"]) == 1 and wk17["season_gain"] == 0, "Championship week sets season_gain=0"
+    wk15 = waivers.score_pool(roster, [upgrade], SLOTS, games, byes, week=15, final_week=17)[0]
+    uncapped = waivers.score_pool(roster, [upgrade], SLOTS, games, byes, week=15)[0]
+    assert len(wk15["by_week"]) == 3 and 0 < wk15["season_gain"] < uncapped["season_gain"]
+
+
+def test_drop_for_never_drops_locked_starter_ir_player_or_best_keeper_and_soft_protects_secondary_keepers():
+    # 1. Locked starting kicker must not be dropped (and must not drop a skill player for a second kicker).
+    roster = spread(full_roster())
+    roster["k"]["locked"] = True
+    horizon = waivers.schedule_ahead(GAMES, {}, 12, final_week=17)
+    fa_k = on_team(free_agent("K", 11.0, season=140.0), 30)
+    assert waivers.drop_for(fa_k, list(roster.values()), SLOTS, horizon, 12, WIRE) is None
+
+    # 2. An IR defense is never dropped to free an active roster spot.
+    roster_ir = spread(full_roster(ir_dst=player("D/ST", IR, 0.0, status="OUT", season=10.0)))
+    roster_ir["dst"]["locked"] = True
+    fa_dst = on_team(free_agent("D/ST", 10.0, season=120.0), 30)
+    assert waivers.drop_for(fa_dst, list(roster_ir.values()), SLOTS, horizon, 12, WIRE) is None
+
+    # 3. Hard-protect #1 keeper and soft-protect secondary positive-surplus keepers behind non-keepers.
+    r = spread(full_roster(
+        bench_rb=player("RB", BENCH, 2.0, season=30.0),   # cheapest by season_pace, but #1 keeper!
+        bench_wr=player("WR", BENCH, 5.0, season=60.0),   # secondary keeper
+        bench_te=player("TE", BENCH, 7.0, season=80.0),   # non-keeper (higher season_pace than both keepers)
+    ))
+    r["bench_rb"]["keeper"] = {"surplus": 2500.0, "cost_round": 9, "worth_round": 2, "rank": 20, "value": 4500.0, "age": 22}
+    r["bench_wr"]["keeper"] = {"surplus": 400.0, "cost_round": 9, "worth_round": 7, "rank": 90, "value": 2400.0, "age": 23}
+    r["bench_te"]["keeper"] = None
+    players_list = list(r.values())
+    target, _ = waivers.plan(players_list, SLOTS, GAMES)
+    drops = waivers.drop_candidates(players_list, target, SLOTS, horizon, 12, WIRE, count=3)
+    assert [p["id"] for p in drops][:2] == [r["bench_te"]["id"], r["bench_wr"]["id"]], \
+        "non-keeper dropped before secondary keeper"
+    assert r["bench_rb"]["id"] not in [p["id"] for p in drops], "#1 best keeper is hard-protected"
+
+    # When only #1 keeper is on the bench, drop_candidates/drop_for returns empty/None rather than cutting him.
+    only_best = spread(full_roster(bench_rb=r["bench_rb"]))
+    del only_best["bench_wr"]
+    ob_list = list(only_best.values())
+    ob_target, _ = waivers.plan(ob_list, SLOTS, GAMES)
+    assert waivers.drop_candidates(ob_list, ob_target, SLOTS, horizon, 12, WIRE) == []
+
+
+def test_suggest_bid_guards_zero_budget_under_minimum_empty_history_and_rival_cap():
+    assert waivers.winning_bid([], 0.75) == 0
+    starter = {"gain": 6.0, "ahead_gain": 12.0, "season_gain": 20, "weeks_helped": 3, "position": "WR"}
+    stash = {"gain": 0.0, "ahead_gain": 0.0, "season_gain": 0, "weeks_helped": 0, "position": "WR"}
+    assert waivers.suggest_bid(starter, budget_left=0, minimum_bid=1) == (0, 0)
+    assert waivers.suggest_bid(starter, budget_left=2, minimum_bid=5) == (0, 0)
+    assert waivers.suggest_bid(starter, budget_left=-10, minimum_bid=0) == (0, 0)
+    assert waivers.suggest_bid(stash, budget_left=0, minimum_bid=0) == (0, 0)
+    # Reconciled rival cap: richest rival has $12 -> never suggest more than $13.
+    uncapped = waivers.suggest_bid(starter, budget_left=100, minimum_bid=1, past=None, max_rival=None)
+    capped = waivers.suggest_bid(starter, budget_left=100, minimum_bid=1, past=None, max_rival=12)
+    assert uncapped[1] > 13 and capped[1] <= 13 and capped[0] <= capped[1]
+    # Unreconciled (max_rival=None) leaves uncapped behavior intact.
+    assert waivers.suggest_bid(starter, budget_left=100, minimum_bid=1, max_rival=0) == (1, 1)
+
+
+def test_shared_drop_pending_claims_and_faab_overcommit_warnings():
+    roster = roster_at_capacity()
+    first = free_agent("WR", 15.0, season=240.0)
+    second = free_agent("RB", 14.0, season=220.0)
+    shared = roster["bench_rb"]
+    c1 = pending_claim(first, 15, drop=shared)
+    c2 = pending_claim(second, 12, drop=shared)
+    claimed = {first["id"]: first, second["id"]: second}
+    planned = waivers.planning_roster(list(roster.values()), [c1, c2], claimed)
+    active = [p for p in planned if not p.get("shared_drop")]
+    assert len(active) == len(roster), "shared drop only admits first pending claim to active roster"
+    assert len([p for p in planned if p.get("claim")]) == 2, "both claims remain available for judge_claims"
+    assert "claim" not in first and "claim" not in second, "pool entries untouched"
+
+    judged = waivers.judge_claims(planned, list(roster.values()), SLOTS, GAMES, {}, 5)
+    assert len(judged) == 2
+    warnings = waivers.claim_warnings(judged, budget_left=20)
+    assert any("$27" in w and "$20" in w for w in warnings), warnings
+    assert any(shared["name"] in w and first["name"] in w and second["name"] in w for w in warnings), warnings
+    note = waivers.claims_note({"claims": judged, "committed": 27, "budget_left": 20})
+    assert shared["name"] in note and "$27" in note, note
 
 
 if __name__ == "__main__":

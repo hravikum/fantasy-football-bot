@@ -69,8 +69,8 @@ def plan(players, slot_counts, games):
     starting = {s: n for s, n in slot_counts.items() if n and s not in (BENCH, IR)}
     capacity = sum(starting.values()) + slot_counts.get(BENCH, 0)
 
-    # IR first: who stays, who gets stashed, who has to come back.
-    stays = [p for p in players if p["slot"] == IR and p["injury_status"] in IR_MAY_STAY]
+    # IR first: who stays (including locked healthy players on IR), who gets stashed, who has to come back.
+    stays = [p for p in players if p["slot"] == IR and (p["locked"] or p["injury_status"] in IR_MAY_STAY)]
     room = slot_counts.get(IR, 0) - len(stays)
     candidates = sorted((p for p in players if p["slot"] != IR and not p["locked"]
                          and p["injury_status"] in IR_ELIGIBLE),
@@ -90,16 +90,23 @@ def plan(players, slot_counts, games):
 
     lineup = dict(reserve)
     for player in active:
-        if player["locked"] or (player["slot"] in STEADY_SLOTS and expected_points(player, games) > 0):
+        steady = (player["slot"] in STEADY_SLOTS and expected_points(player, games) > 0
+                  and player["injury_status"] != "DOUBTFUL")
+        if player["locked"] or steady:
             lineup[player["id"]] = player["slot"]
             if player["slot"] in starting:
                 starting[player["slot"]] -= 1
 
-    # Best first; on a tie keep whoever is already starting, so we don't churn for nothing.
-    available = sorted((p for p in active if p["id"] not in lineup),
-                       key=lambda p: (-expected_points(p, games), p["slot"] in (BENCH, IR)))
+    # Best first: healthy/questionable (>0) ahead of DOUBTFUL (>0) ahead of 0-pt/unplayable,
+    # keeping current starters on a tie so we don't churn for nothing.
+    def _rank(player):
+        pts = expected_points(player, games)
+        tier = 2 if pts <= 0 else 1 if player["injury_status"] == "DOUBTFUL" else 0
+        return (tier, -pts, player["slot"] in (BENCH, IR))
+
+    available = sorted((p for p in active if p["id"] not in lineup), key=_rank)
     for slot in sorted(starting, key=lambda s: sum(1 for p in players if s in p["eligible_slots"])):
-        for _ in range(starting[slot]):
+        for _ in range(max(starting[slot], 0)):
             pick = next((p for p in available if slot in p["eligible_slots"]), None)
             if pick is None:
                 break
@@ -133,11 +140,21 @@ def later_kickoffs_to_flex(players, lineup, games):
 
 
 def later_in_flex(players, target, games):
-    """Whether the target lineup has later kickoffs in FLEX than the lineup as it stands."""
+    """Whether the target lineup rearranges the same starters to put later kickoffs in FLEX.
+
+    Requiring the same set of starters prevents a sub-MIN_GAIN bench swap from bypassing MIN_GAIN
+    merely because the bench player happens to kick off later.
+    """
+    current = {p["id"]: p["slot"] for p in players}
+    target_starters = {p["id"] for p in players if target[p["id"]] not in (BENCH, IR)}
+    current_starters = {p["id"] for p in players if current[p["id"]] not in (BENCH, IR)}
+    if target_starters != current_starters:
+        return False
+
     def flex_kickoffs(lineup):
         return sorted((kickoff_of(p, games) for p in players
                        if lineup[p["id"]] == FLEX and kickoff_of(p, games)), reverse=True)
-    return flex_kickoffs(target) > flex_kickoffs({p["id"]: p["slot"] for p in players})
+    return flex_kickoffs(target) > flex_kickoffs(current)
 
 
 def starters_total(players, lineup, games):
@@ -145,13 +162,14 @@ def starters_total(players, lineup, games):
 
 
 def decide(players, slot_counts, games):
-    """Target lineup, the moves to reach it, points gained, dead starters, stuck IR players."""
+    """Target lineup, the moves to reach it, points gained, dead/doubtful starters, stuck IR players."""
     target, blocked = plan(players, slot_counts, games)
     current = {p["id"]: p["slot"] for p in players}
     moves = [(p, p["slot"], target[p["id"]]) for p in players if target[p["id"]] != p["slot"]]
     gain = starters_total(players, target, games) - starters_total(players, current, games)
     broken = [p for p in players if p["slot"] not in (BENCH, IR) and not p["locked"]
-              and expected_points(p, games) == 0]
+              and (expected_points(p, games) == 0
+                   or (p["injury_status"] == "DOUBTFUL" and target[p["id"]] in (BENCH, IR)))]
     return target, moves, gain, broken, blocked
 
 

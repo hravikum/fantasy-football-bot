@@ -7,11 +7,12 @@ worth in real points, which prices every upgrade the bar holds back.
 Usage: python3 accuracy.py [season]     a past season, e.g. 2025, writes its own log
 """
 import csv
+import io
 import sys
 from collections import defaultdict
 from pathlib import Path
 
-from espn import ESPN, ESPNError, parse_roster_entry
+from espn import ESPN, ESPNError, atomic_write, parse_roster_entry
 from lineup import MIN_GAIN
 
 LOG = Path(__file__).with_name("logs") / "accuracy.csv"
@@ -25,10 +26,13 @@ def collect(espn):
     Walks the roster view a week at a time: ESPN's player cards keep old results but not the
     projections that were made beforehand, and it's the pair that matters here.
     """
-    week = espn.league("mSettings")["scoringPeriodId"]
+    league = espn.league("mSettings")
+    week = league["scoringPeriodId"]
+    final = (league.get("status") or {}).get("finalScoringPeriod") or week
+    last = min(week - 1, final)
     byes = espn.bye_weeks()
     rows = []
-    for played in range(1, week):
+    for played in range(1, last + 1):
         data = espn.league("mRoster", week=played)
         for team in data.get("teams", []):
             for entry in team.get("roster", {}).get("entries", []):
@@ -44,7 +48,7 @@ def collect(espn):
                              "projected": round(player["projection"], 1),
                              "actual": round(player["actual"], 1),
                              "error": round(player["actual"] - player["projection"], 1)})
-    return week, rows
+    return last + 1, rows
 
 
 def correlation(pairs):
@@ -115,11 +119,11 @@ def report(week, rows, summary):
 
 def write_log(rows, path=None):
     path = path or LOG
-    path.parent.mkdir(exist_ok=True)
-    with open(path, "w", newline="") as handle:          # rewritten each run: ESPN keeps the history
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
-        writer.writeheader()
-        writer.writerows(sorted(rows, key=lambda r: (r["week"], r["position"], r["player"])))
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=FIELDS)
+    writer.writeheader()
+    writer.writerows(sorted(rows, key=lambda r: (r["week"], r["position"], r["player"])))
+    atomic_write(path, buf.getvalue())
     return len(rows)
 
 

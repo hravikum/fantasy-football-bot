@@ -403,11 +403,12 @@ def parse_roster_entry(entry, week, season):
         )
 
     projection = points_for(1)
-    season_points = next(
-        (s.get("appliedTotal", 0.0) for s in player.get("stats", [])
-         if s.get("seasonId") == season and s.get("scoringPeriodId") == 0 and s.get("statSourceId") == 1),
-        None,
-    )
+    season_lines = [s for s in player.get("stats", [])
+                    if s.get("seasonId") == season and s.get("scoringPeriodId") == 0
+                    and s.get("statSourceId") == 1 and s.get("statSplitTypeId") != 2]
+    season_line = next((s for s in season_lines if s.get("statSplitTypeId") == 0),
+                       season_lines[0] if season_lines else None)
+    season_points = season_line.get("appliedTotal", 0.0) if season_line is not None else None
     slots = player.get("eligibleSlots", [])
     return {
         "id": player["id"],

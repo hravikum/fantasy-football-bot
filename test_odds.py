@@ -189,6 +189,53 @@ def test_the_report_from_end_to_end():
     assert result[4][0] > result[1][0], "the 0-4 team with a 1-point quarterback is the likeliest last"
 
 
+def test_describe_does_not_crash_when_regular_season_is_over():
+    model = odds.Model([1, 2], {1: (10.0, 1200.0), 2: (4.0, 900.0)}, {}, {}, {}, 25.0, False, None, 1, sims=10)
+    facts = {"names": {1: "A", 2: "B"}, "me": 1, "left": {}}
+    text = odds.describe(model, facts)
+    assert "The regular season is over." in text
+
+
+def test_exact_matchup_tie_awards_half_win_and_two_week_period_variance_sums():
+    # Two teams with identical locked scores (share=0 -> exact tie every sim): both get 0.5 win.
+    means = {1: {1: (100.0, 0.0), 2: (100.0, 0.0)}}
+    m = odds.Model([1, 2], {1: (0.0, 0.0), 2: (0.0, 0.0)}, {}, {1: [(1, 2)]},
+                   means, 25.0, False, "TOTAL_POINTS_SCORED", spots=1, sims=50)
+    _, matchup = m.run(watch=1)
+    assert matchup[1] == 0.5, f"exact tie should yield 0.5 matchup win chance, got {matchup[1]}"
+
+    # A 2-week matchup period in build() sums weekly shares (2.0, not 1.0) so spread is sd * sqrt(2).
+    teams = [{"id": 1, "record": {"overall": {"wins": 0, "losses": 0, "ties": 0, "pointsFor": 0.0}}},
+             {"id": 2, "record": {"overall": {"wins": 0, "losses": 0, "ties": 0, "pointsFor": 0.0}}}]
+    settings = {"scheduleSettings": {"matchupPeriodCount": 1, "matchupPeriods": {"1": [1, 2]},
+                                     "playoffSeedingRule": "TOTAL_POINTS_SCORED", "playoffTeamCount": 1},
+                "tradeSettings": {"deadlineDate": 1796500000000}}
+    schedule = [game(1, 1, 0, 2, 0, winner="UNDECIDED")]
+    ctx = context(full_roster(), full_roster())
+    ctx.update(week=1, names={1: "A", 2: "B"},
+               rosters={1: list(full_roster().values()), 2: list(full_roster().values())})
+    m2, facts = odds.build(FakeESPN({"settings": settings, "teams": teams}, schedule), ctx=ctx, sims=20)
+    assert m2.means[1][1][1] == 2.0, f"expected summed share 2.0 for 2-week period, got {m2.means[1][1][1]}"
+    assert facts["deadline"].tzinfo is not None, "deadline must be timezone-aware UTC"
+
+
+def test_three_way_h2h_tiebreak_uses_win_percentage_and_scores_clamp_at_zero():
+    # Teams 1, 2, 3 tied in record: team 1 went 1-1 vs {2, 3} (0.50), team 2 went 1-0 vs {1} (1.00),
+    # team 3 went 0-1 vs {1} (0.00). Team 2 must win the 3-way H2H tiebreak despite equal raw wins (1)
+    # and lower total points than team 1.
+    h2h = {(1, 3): 1, (2, 1): 1}
+    m = odds.Model([1, 2, 3], {1: (5.0, 1200.0), 2: (5.0, 1100.0), 3: (5.0, 1300.0)}, h2h,
+                   {}, {}, 25.0, False, "H2H_RECORD", spots=1, sims=10)
+    order = m.standings([5.0, 5.0, 5.0], [1200.0, 1100.0, 1300.0], None)
+    assert [m.teams[i] for i in order] == [2, 1, 3], [m.teams[i] for i in order]
+
+    # Negative simulated draws clamp at 0.0 so a zero-mean team never drops below 0 total points.
+    zero_m = odds.Model([1, 2], {1: (0.0, 0.0), 2: (0.0, 0.0)}, {}, {1: [(1, 2)]},
+                        {1: {1: (0.0, 1.0), 2: (100.0, 0.0)}}, 25.0, False, "TOTAL_POINTS_SCORED", spots=1, sims=20)
+    res = zero_m.run()
+    assert res[1][0] == 1.0 and res[2][1] == 1.0
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

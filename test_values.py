@@ -250,6 +250,18 @@ def test_a_miscount_either_way_is_reported():
     assert "1 of 3 players" in text and "reads as a zero" in text
 
 
+def test_finished_games_ignores_zero_games_played_only_stat_line():
+    card = {"stats": [line(1, 0.0, stats={"210": 0}), line(2, 0.0, stats={"210": 1}), line(3, 12.0)]}
+    assert values.games_played(card, SEASON, 5) == [(2, 0.0), (3, 12.0)]
+
+
+def test_value_test_report_handles_zero_espn_miss():
+    # Verify report() does not divide by zero when ESPN's average miss is 0.0.
+    perfect = [tested("WR", 10.0, [(1, 10.0), (2, 10.0), (3, 10.0)])]
+    text = value_test.report(5, perfect)
+    assert "n/a" in text, text
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

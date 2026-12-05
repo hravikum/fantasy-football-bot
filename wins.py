@@ -33,7 +33,7 @@ def spread(schedule):
     if count < MIN_TEAM_WEEKS:
         return SPREAD
     squares = sum((p - fmean(points)) ** 2 for points in teams for p in points)
-    return math.sqrt(squares / (count - len(teams)))
+    return math.sqrt(squares / (count - len(teams))) if squares > 0 else SPREAD
 
 
 def opponents(schedule, team_id):
@@ -52,6 +52,7 @@ def week_wins(mine, opponent, others, sd, playoff=False):
     The median here is the middle of the other teams' projections; it moves less than one team's
     score (the spread of a median of n is about sqrt(pi / 2n) of one score's).
     """
+    sd = sd if sd > 0 else SPREAD
     matchup = NORMAL.cdf((mine - opponent) / (sd * math.sqrt(2)))
     if playoff or not others:
         return matchup

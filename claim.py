@@ -59,10 +59,9 @@ def _int(value, field):
 
 def faab_left(league, team, espn=None, week=None):
     """Remaining FAAB. Reconciles against executed waiver claims because ESPN's spend counter
-    can read zero in some leagues (same rule as waivers.faab_spent)."""
+    can read zero in some leagues (shared helper bids.faab_spent)."""
     acquisition = league["settings"]["acquisitionSettings"]
     budget = acquisition.get("acquisitionBudget", 0)
-    counter = team.get("transactionCounter", {}).get("acquisitionBudgetSpent") or 0
     executed = 0
     if espn is not None and week is not None:
         try:
@@ -72,7 +71,7 @@ def faab_left(league, team, espn=None, week=None):
             )
         except (ESPNError, requests.exceptions.RequestException):
             executed = 0
-    return max(0, budget - max(counter, executed))
+    return max(0, budget - bids.faab_spent(team, {team["id"]: executed}))
 
 
 def problem_with(espn, league, team, week, player, bid, drop, left=None):

@@ -134,6 +134,16 @@ def test_a_small_noisy_gap_is_called_luck():
     assert "Nothing to compare yet" in snap_test.report(2026, [], {})
 
 
+def test_join_handles_na_nan_and_invalid_week_rows():
+    dirty = ("season,game_type,week,player,pfr_player_id,offense_pct\n"
+             "2026,REG,1,Nico Collins,CollNi00,NA\n"
+             "2026,REG,2,Nico Collins,CollNi00,NaN\n"
+             "2026,REG,NA,Nico Collins,CollNi00,0.80\n"
+             "2026,REG,3,Nico Collins,CollNi00,0.65\n")
+    shares, latest = snaps.join(PLAYERS, dirty)
+    assert latest == 3 and shares[4258173] == {1: 0, 2: 0, 3: 65}
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

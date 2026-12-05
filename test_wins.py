@@ -36,6 +36,12 @@ def test_a_point_is_worth_more_in_a_close_week_than_a_blowout():
     assert wins.wins_added([0.0, 0.0], [(100.0, 100.0, others, False)] * 2, 25) == 0
 
 
+def test_zero_variance_schedule_and_zero_sd_fall_back_to_default_spread():
+    flat = [matchup(week, 1, 2, 100.0, 90.0) for week in range(1, 17)]
+    assert wins.spread(flat) == wins.SPREAD
+    assert abs(wins.week_wins(100, 100, [100, 100], 0.0) - 1.0) < 1e-9
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

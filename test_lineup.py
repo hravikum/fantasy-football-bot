@@ -672,6 +672,58 @@ def test_a_message_that_didnt_go_out_is_tried_again():
         lineup.mailer.send = real
 
 
+def test_locked_healthy_player_on_ir_does_not_cause_double_ir_assignment():
+    # Healthy player on IR whose Thursday game already kicked off (locked=True) occupies the only IR slot,
+    # so another OUT bench player must stay on BENCH rather than double-assigning slot IR.
+    roster = full_roster(
+        healed_ir=player("WR", IR, 12.0, status="ACTIVE", locked=True),
+        hurt_bench=player("RB", BENCH, 0.0, status="OUT", locked=False),
+    )
+    target, blocked = plan(list(roster.values()), SLOTS, GAMES)
+    on_ir = [pid for pid, slot in target.items() if slot == IR]
+    assert on_ir == [roster["healed_ir"]["id"]], f"expected exactly 1 player on IR, got {on_ir}"
+    assert target[roster["hurt_bench"]["id"]] == BENCH
+
+
+def test_doubtful_starter_is_benched_bypassing_min_gain_and_never_put_on_ir():
+    # A DOUBTFUL starter with a stale projection is benched for a healthy >0 bench player even if
+    # gain is negative (< MIN_GAIN), and is never moved to IR (ESPN rejects DOUBTFUL on IR).
+    roster = full_roster(
+        wr1=player("WR", 4, 14.0, status="DOUBTFUL"),
+        bench_wr=player("WR", BENCH, 9.0, status="ACTIVE"),
+    )
+    players = list(roster.values())
+    target, moves, gain, broken, blocked = decide(players, SLOTS, GAMES)
+    assert target[roster["wr1"]["id"]] == BENCH, "DOUBTFUL starter moved to BENCH, not IR"
+    assert target[roster["bench_wr"]["id"]] != BENCH, "healthy bench WR starts"
+    assert roster["wr1"] in broken, "DOUBTFUL starter moved to bench counts as broken"
+    assert gain < MIN_GAIN and would_act(moves, gain, broken), "bypasses MIN_GAIN"
+
+    # Without any healthy bench replacement, DOUBTFUL (>0) still starts rather than leaving slot empty.
+    thin = full_roster(wr1=player("WR", 4, 10.0, status="DOUBTFUL"), bench_wr=player("WR", BENCH, 0.0, status="OUT"))
+    thin["bench_rb"] = player("RB", BENCH, 0.0, status="OUT")
+    thin_players = list(thin.values())
+    t2, _, _, broken2, _ = decide(thin_players, SLOTS, GAMES)
+    assert t2[thin["wr1"]["id"]] not in (BENCH, IR) and thin["wr1"] not in broken2
+
+
+def test_later_in_flex_does_not_bypass_min_gain_for_small_bench_upgrade():
+    # Bench WR projects +0.2 (< MIN_GAIN=0.5) over starting FLEX2 (10.0) and plays in the late game (team 2).
+    # later_in_flex() must return False because the starter set changed, so would_act stays False.
+    late_bench = player("WR", BENCH, 10.2)
+    late_bench["pro_team"] = 2
+    roster = full_roster(bench_wr=late_bench)
+    players = list(roster.values())
+    target, moves, gain, broken, _ = decide(players, SLOTS, TIMED)
+    assert 0 < gain < MIN_GAIN
+    later = later_in_flex(players, target, TIMED)
+    assert later is False, "changing starters must not trigger later_in_flex bypass"
+    assert would_act(moves, gain, broken, later) is False
+    # Empty results guard in lineup_test.against_espn.
+    import lineup_test
+    assert lineup_test.against_espn([], "espn") == (0.0, 0.0, None, 0)
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(globals().items()) if name.startswith("test_")]
     failures = 0

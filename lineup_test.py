@@ -22,12 +22,13 @@ Every roster row is written to logs/lineups.csv, so other methods can be tried o
 Usage: python3 lineup_test.py [season]     a past season, e.g. 2025, writes its own log
 """
 import csv
+import io
 import sys
 from collections import defaultdict
 from pathlib import Path
 
 import values
-from espn import BENCH, ESPN, IR, ESPNError, parse_roster_entry
+from espn import BENCH, ESPN, IR, ESPNError, atomic_write, parse_roster_entry
 from lineup import plan
 
 LOG = Path(__file__).with_name("logs") / "lineups.csv"
@@ -68,10 +69,12 @@ def collect(espn):
 
 
 def _season_projection(card, season):
-    """ESPN's season projection from a player card, for a roster row that came without one."""
-    return next((line.get("appliedTotal") for line in card.get("stats", [])
-                 if line.get("seasonId") == season and line.get("scoringPeriodId") == 0
-                 and line.get("statSourceId") == 1), None)
+    """ESPN's full-season projection from a player card, ignoring split-2 partial lines."""
+    lines = [line for line in card.get("stats", [])
+             if line.get("seasonId") == season and line.get("scoringPeriodId") == 0
+             and line.get("statSourceId") == 1 and line.get("statSplitTypeId") != 2]
+    chosen = next((line for line in lines if line.get("statSplitTypeId") == 0), lines[0] if lines else None)
+    return chosen.get("appliedTotal") if chosen is not None else None
 
 
 def available(row):
@@ -117,6 +120,8 @@ def score(rows, slot_counts):
 
 def against_espn(results, method):
     """(points a week, how far that is from ESPN's lineup, the standard error of the gap, weeks the lineup differed)."""
+    if not results:
+        return 0.0, 0.0, None, 0
     gaps = [result[method][0] - result["espn"][0] for result in results]
     n = len(gaps)
     mean = sum(gaps) / n
@@ -158,15 +163,15 @@ def report(last, results):
 
 def write_log(rows, path=None):
     path = path or LOG
-    path.parent.mkdir(exist_ok=True)
-    with open(path, "w", newline="") as handle:          # rewritten each run: ESPN keeps the history
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow({"week": row["week"], "team_id": row["team_id"], "mine": int(row["mine"]),
-                             "player_id": row["id"], "player": row["name"], "position": row["position"],
-                             "slot": row["slot"], "projected": row["projection"], "actual": row["actual"],
-                             "level": None if row["level"] is None else round(row["level"], 2)})
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=FIELDS)
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({"week": row["week"], "team_id": row["team_id"], "mine": int(row["mine"]),
+                         "player_id": row["id"], "player": row["name"], "position": row["position"],
+                         "slot": row["slot"], "projected": row["projection"], "actual": row["actual"],
+                         "level": None if row["level"] is None else round(row["level"], 2)})
+    atomic_write(path, buf.getvalue())
     return len(rows)
 
 

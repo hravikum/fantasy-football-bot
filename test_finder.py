@@ -94,6 +94,25 @@ def test_gains_by_period_sum_the_weeks_of_each():
     assert finder.gains_by_period(weeks, {5: [5], 6: [6]}) == {5: 4, 6: -2}
 
 
+def test_evaluate_does_not_credit_free_agent_pickup_as_trade_keeper_and_find_excludes_ir_gives():
+    mine, theirs = rosters()
+    # Add an IR player on our roster who would otherwise project as a big playoff starter.
+    mine["ir_star"] = player("WR", 21, 18.0, status="INJURY_RESERVE", season=300.0)
+    ctx, model = league(mine, theirs)
+    # Put a super-valuable keeper on the free-agent pool; a 2-for-1 adds him, which must NOT boost keeper_gain.
+    fa_keeper = keeper(player("WR", 20, 14.0, season=240.0), 9000.0)
+    fa_keeper["percent_owned"] = 10.0
+    ctx["pool"].insert(0, fa_keeper)
+    deal = finder.evaluate(ctx, 2, [mine["wr1"], mine["bench_wr"]], [theirs["bench_wr"]], LEFT, 100.0)
+    assert deal is not None
+    assert deal["keeper"]["id"] == theirs["bench_wr"]["id"] and deal["keeper_gain"] == 1900.0, \
+        f"free agent keeper must not be credited to the trade: {deal['keeper']}"
+
+    # find() must never pitch our INJURY_RESERVE player to a contender.
+    deals, _, _ = finder.find(ctx, model, LEFT)
+    assert all(mine["ir_star"]["id"] not in {p["id"] for p in d["give"]} for d in deals)
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

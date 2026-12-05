@@ -13,12 +13,12 @@ import json
 import sys
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 
 import requests
 
 import roles
-from espn import ESPN, PRO_TEAMS, ESPNError, parse_roster_entry
+from espn import ESPN, PRO_TEAMS, ESPNError, from_ms, parse_roster_entry, to_eastern
 from lineup import HEALTHY
 
 DEPTH = 300       # free agents to ask for, most rostered first (the report asks for 75)
@@ -49,13 +49,13 @@ def depth_part(entries, seconds, asked, week, season):
     lines.append("  fields on an entry: " + ", ".join(sorted(k for k in entries[0] if k != "player")))
     waiting = next((e for e in entries if e.get("waiverProcessDate")), None)
     if waiting:
-        lines.append(f"  a waiverProcessDate: {datetime.fromtimestamp(waiting['waiverProcessDate'] / 1000):%a %b %d %I:%M %p}"
+        lines.append(f"  a waiverProcessDate: {to_eastern(from_ms(waiting['waiverProcessDate'])):%a %b %d %I:%M %p}"
                      f" ({waiting['player'].get('fullName')}, {waiting.get('status')})")
     return lines
 
 
 def collect(espn, now=None):
-    now = now or datetime.now()
+    now = now or datetime.now(timezone.utc)
     league = espn.league("mSettings", "mTeam")
     week = league["scoringPeriodId"]
     mine = espn.my_team(league["teams"])["id"]
@@ -103,7 +103,7 @@ def leads(backs, team_weeks):
 
 def report(found):
     week, backs, where = found["week"], found["backs"], found["where"]
-    lines = [f"Role check, week {week}, {found['now']:%a %b %d %I:%M %p}. Read-only.", ""]
+    lines = [f"Role check, week {week}, {to_eastern(found['now']):%a %b %d %I:%M %p}. Read-only.", ""]
     lines += depth_part(*found["wide"], DEPTH, week, found["season"])
     only, seconds = found["backs_only"]
     kinds = Counter(parse_roster_entry(e, week, found["season"])["position"] for e in only)

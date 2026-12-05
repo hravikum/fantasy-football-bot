@@ -290,6 +290,30 @@ def test_report_failure_does_not_suppress_when_alert_delivery_fails():
     assert calls == ["fail", "ok"]
 
 
+def test_settle_handles_over_capacity_roster_with_no_bench_players():
+    # Zero bench slots and 1 player over capacity: settle() must not raise ValueError on empty BENCH.
+    no_bench = {**SLOTS, BENCH: 0}
+    base = {k: v for k, v in full_roster().items() if v["slot"] != BENCH}   # 10 starters, 0 bench
+    extra = player("WR", BENCH, 4.0, season=50.0)
+    ctx = context(base, base)
+    ctx["slot_counts"] = no_bench
+    ctx["replacement"] = trades.replacement_level(ctx["pool"])
+    ctx["horizon"] = trades.schedule_ahead(ctx["games"], ctx["byes"], ctx["week"], final_week=ctx["last_week"])
+    settled, dropped, added = trades.settle(list(base.values()) + [extra], ctx)
+    assert len(settled) == 10 and len(dropped) == 1 and added == []
+
+
+def test_traded_ir_player_projected_back_before_season_end_emits_warning():
+    mine = full_roster(bench_wr=player("WR", BENCH, 0.0, status="INJURY_RESERVE", season=240.0))
+    theirs = full_roster()
+    result, ctx = run(mine, theirs, [mine["bench_wr"]], [theirs["bench_wr"]])
+    text = trades.describe(result, ctx)
+    assert "verify he isn't out for the season" in text and mine["bench_wr"]["name"] in text, text
+    proposal = dict(PROPOSAL, teamId=2, proposedDate=BEFORE_IT_EXPIRES - 86400000, expirationDate=BEFORE_IT_EXPIRES)
+    blocks = trades.slack_layout("Trade offer", proposal, result, ctx, 1, "Them")
+    assert any("verify he isn't out for the season" in (b.get("text") or {}).get("text", "") for b in blocks)
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

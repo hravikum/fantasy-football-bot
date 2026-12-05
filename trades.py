@@ -83,14 +83,23 @@ def settle(roster, ctx):
         if active > capacity:
             spare = drop_candidates(roster, target, ctx["slot_counts"], ctx["horizon"], ctx["week"],
                                     ctx["replacement"], count=1)
-            cut = spare[0] if spare else min((p for p in roster if target[p["id"]] == BENCH),
-                                             key=lambda p: surplus(p, ctx["replacement"]))
+            if spare:
+                cut = spare[0]
+            else:
+                cut = min((p for p in roster if target[p["id"]] == BENCH),
+                          key=lambda p: surplus(p, ctx["replacement"]), default=None)
+                if cut is None:
+                    cut = min((p for p in roster if target[p["id"]] != IR),
+                              key=lambda p: surplus(p, ctx["replacement"]), default=None)
+                if cut is None:
+                    return roster, dropped, added
             roster = [p for p in roster if p["id"] != cut["id"]]
             dropped.append(cut)
         elif active < capacity:
             taken = {p["id"] for p in roster}
             ranked = score_pool(roster, [f for f in ctx["pool"] if f["id"] not in taken],
-                                ctx["slot_counts"], ctx["games"], ctx["byes"], ctx["week"])
+                                ctx["slot_counts"], ctx["games"], ctx["byes"], ctx["week"],
+                                final_week=ctx.get("last_week"))
             useful = [c for c in ranked if c["ahead_gain"] > 0 or c["season_gain"] > 0]
             if not useful:
                 return roster, dropped, added
@@ -129,7 +138,7 @@ def side(roster, outgoing, incoming, ctx):
 def analyze(ctx, partner, give, get):
     """Both teams, week by week, with and without the trade. give and get are player ids."""
     ctx = dict(ctx, replacement=replacement_level(ctx["pool"]),
-               horizon=schedule_ahead(ctx["games"], ctx["byes"], ctx["week"]),
+               horizon=schedule_ahead(ctx["games"], ctx["byes"], ctx["week"], final_week=ctx.get("last_week")),
                weeks=schedule_ahead(ctx["games"], ctx["byes"], ctx["week"],
                                     lookahead=max(ctx["last_week"] - ctx["week"], 0)))
     mine, theirs = ctx["rosters"][ctx["me"]], ctx["rosters"][partner]
@@ -154,6 +163,20 @@ def label(p):
     """A player as the trade reports name him: position, team, and any injury tag."""
     return (f"{p['name']} ({p['position']}, {PRO_TEAMS.get(p['pro_team'], '?')}"
             + ("" if p["injury_status"] in HEALTHY else f", {p['injury_status']}") + ")")
+
+
+def ir_warnings(result, ctx):
+    """Warnings for traded INJURY_RESERVE players projected back before the season ends."""
+    warnings = []
+    for p in result["sent"] + result["received"]:
+        if p["injury_status"] == "INJURY_RESERVE":
+            back = due_back(p, ctx["week"], ctx["return_weeks"])
+            if back <= ctx["last_week"]:
+                warnings.append(
+                    f"Warning: {p['name']} is on IR (assumed back week {back}, default "
+                    f"{WEEKS_OUT['INJURY_RESERVE']} wks) — verify he isn't out for the season."
+                )
+    return warnings
 
 
 def describe(result, ctx):
@@ -201,6 +224,9 @@ def describe(result, ctx):
     if hurt:
         lines += ["", "Assumed back (defaults by status until the news check is in): " + ", ".join(
             f"{p['name']} ({p['injury_status']}) week {due_back(p, week, ctx['return_weeks'])}" for p in hurt)]
+    warnings = ir_warnings(result, ctx)
+    if warnings:
+        lines += [""] + warnings
     lines += ["", "Read-only: nothing was proposed or sent to ESPN."]
     return "\n".join(lines)
 
@@ -216,12 +242,16 @@ def slack_layout(title, proposal, result, ctx, me, partner):
                      f"{LOOKAHEAD + 1} weeks · {w['regular']:+.1f} to week {ctx['regular_end']} · "
                      f"{w['playoffs']:+.1f} in the playoffs")
     review = f" after the {ctx['review_hours']}-hour review" if ctx["review_hours"] else ""
-    return [slack.header(title), slack.section(esc(offer_line(proposal, me, partner))),
-            slack.fields("*You give*\n" + "\n".join(esc(label(p)) for p in result["sent"]),
-                         "*You get*\n" + "\n".join(esc(label(p)) for p in result["received"])),
-            slack.section("\n".join(lines)),
-            slack.context(f"Accepted now, it would process around {to_eastern(ctx['process_at']):%a %I:%M %p}{review}. "
-                          "Read-only: nothing was proposed or sent to ESPN. The full analysis is in the thread.")]
+    blocks = [slack.header(title), slack.section(esc(offer_line(proposal, me, partner))),
+              slack.fields("*You give*\n" + "\n".join(esc(label(p)) for p in result["sent"]),
+                           "*You get*\n" + "\n".join(esc(label(p)) for p in result["received"])),
+              slack.section("\n".join(lines))]
+    warnings = ir_warnings(result, ctx)
+    if warnings:
+        blocks.append(slack.section("\n".join(f":warning: {esc(w)}" for w in warnings)))
+    blocks.append(slack.context(f"Accepted now, it would process around {to_eastern(ctx['process_at']):%a %I:%M %p}{review}. "
+                                "Read-only: nothing was proposed or sent to ESPN. The full analysis is in the thread."))
+    return blocks
 
 
 def _plain(text):
