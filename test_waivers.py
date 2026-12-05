@@ -604,7 +604,8 @@ def test_email_carries_both_a_text_and_an_html_version():
         def send_message(self, message):
             captured["types"] = [p.get_content_type() for p in message.walk()]
             captured["subject"] = message["Subject"]
-    saved_smtp, saved_env = smtplib.SMTP, os.environ.get("GMAIL_APP_PASSWORD")
+    saved_smtp = smtplib.SMTP
+    saved_env = {k: os.environ.get(k) for k in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "SLACK_BOT_TOKEN")}
     smtplib.SMTP = FakeSMTP
     os.environ.update({"GMAIL_ADDRESS": "x@gmail.com", "GMAIL_APP_PASSWORD": "abcd efgh ijkl mnop",
                        "SLACK_BOT_TOKEN": ""})   # set but empty, so a token in .env can't make a test post to Slack
@@ -615,7 +616,11 @@ def test_email_carries_both_a_text_and_an_html_version():
         assert captured["subject"] == "Fantasy Football: subject", "every email carries the filterable prefix"
     finally:
         smtplib.SMTP = saved_smtp
-        os.environ["GMAIL_APP_PASSWORD"] = saved_env or ""
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def test_a_shadow_run_prints_the_subject_and_sends_nothing():
@@ -1587,6 +1592,99 @@ def test_a_gain_inside_a_projections_miss_is_not_listed():
         "a five-week gain and a hole fill-in still make it"
     assert waivers.bid_band(dict(baker, gain=3.0, ahead_gain=3.0)) == 2, "+3 is enough"
     assert waivers.bid_band(dict(baker, position="RB", role={"touches": 19})) == 2, "a next man up always is"
+
+
+def test_claude_retries_429_and_529_with_backoff_without_dropping_web_search():
+    class Reply:
+        def __init__(self, status, body=None, headers=None):
+            self.status_code, self._body, self.headers = status, body or {}, headers or {}
+
+        def json(self):
+            return self._body
+
+    replies = [
+        Reply(429, headers={"Retry-After": "7"}),
+        Reply(529),
+        Reply(200, {"content": [{"type": "text", "text": "Bid $5."}], "stop_reason": "end_turn"}),
+    ]
+    calls, waits = [], []
+    saved_post, saved_sleep, saved_key = waivers.requests.post, waivers.time.sleep, os.environ.get("ANTHROPIC_API_KEY")
+    def fake(url, json=None, headers=None, timeout=None):
+        calls.append(json)
+        return replies[len(calls) - 1]
+    waivers.requests.post, waivers.time.sleep = fake, waits.append
+    os.environ["ANTHROPIC_API_KEY"] = "test-key"
+    try:
+        assert waivers.ask_claude({"week": 2}) == "Bid $5."
+        assert len(calls) == 3 and all("tools" in c for c in calls), "retries keep web_search enabled"
+        assert waits == [7, 20], waits
+    finally:
+        waivers.requests.post, waivers.time.sleep = saved_post, saved_sleep
+        os.environ.pop("ANTHROPIC_API_KEY", None) if saved_key is None else os.environ.update(ANTHROPIC_API_KEY=saved_key)
+
+
+def test_llm_calls_match_by_id_clamp_bid_to_faab_reject_inf_and_validate_drop():
+    rb_a = {"id": 101, "name": "Brian Robinson", "free_now": False, "bid": (3, 6)}
+    rb_b = {"id": 202, "name": "Brian Robinson", "free_now": False, "bid": (2, 4)}
+    wr_c = {"id": 303, "name": "D.J. Moore", "free_now": False, "bid": (5, 10)}
+    prose, calls = waivers.split_calls(
+        'Summary.\n\n```json\n{"calls": ['
+        '{"id": 101, "player": "Brian Robinson", "call": "bid", "bid": 999, "drop": "Hallucinated Player", "why": "big role"},'
+        '{"id": 202, "player": "Brian Robinson", "call": "skip", "why": "wrong guy"},'
+        '{"player": "DJ Moore", "call": "bid", "bid": "inf", "drop": "emari demercado", "why": "targets"}'
+        ']}\n```'
+    )
+    assert prose == "Summary."
+    waivers.attach_calls([rb_a, rb_b, wr_c], calls, max_bid=55, droppable_names=["Emari Demercado"])
+    assert rb_a["call"]["call"] == "bid" and rb_a["call"]["bid"] == 55, "clamped to FAAB left"
+    assert rb_a["call"]["drop"] is None, "non-droppable/hallucinated drop rejected"
+    assert rb_b["call"]["call"] == "skip", "same-name players disambiguated by ESPN id"
+    assert wr_c["call"]["call"] == "bid" and wr_c["call"]["bid"] == 5, "non-finite bid falls back safely"
+    assert wr_c["call"]["drop"] == "Emari Demercado", "valid droppable name canonicalized"
+
+
+def test_render_filters_non_http_citation_urls():
+    blocks = [{"type": "text", "text": "News.", "citations": [
+        {"title": "Good", "url": "https://espn.com/news"},
+        {"title": "Evil", "url": "javascript:alert(1)"},
+        {"title": "File", "url": "file:///etc/passwd"},
+    ]}]
+    rendered = waivers._render(blocks, "end_turn")
+    assert "https://espn.com/news" in rendered
+    assert "javascript:" not in rendered and "file://" not in rendered
+
+
+def test_slack_layout_never_exceeds_fifty_blocks_and_preserves_buttons():
+    import slack
+    os.environ["SLACK_BUTTONS"] = "true"
+    try:
+        candidates = [
+            {"id": 1000 + i, "name": f"Player {i}", "position": "WR", "pro_team": 1, "injury_status": "ACTIVE",
+             "percent_owned": 20.0, "percent_change": 5.0, "projection": 10.0, "season_projection": 170.0,
+             "gain": 2.0, "ahead_gain": 4.0, "season_gain": 12.0, "weeks_helped": 3, "bid": (3, 6),
+             "free_now": False, "drop": {"id": 500, "name": "Bench Guy"}, "call": {"call": "bid", "bid": 4, "why": "up"}}
+            for i in range(15)
+        ]
+        claims = [
+            {"id": 2000 + i, "name": f"Claim {i}", "position": "RB", "pro_team": 2, "injury_status": "ACTIVE",
+             "gain": 1.0, "ahead_gain": 2.0, "season_gain": 5.0, "weeks_helped": 2, "bid": (4, 8),
+             "claim": {"id": f"c{i}", "bid": 3}, "drop": {"id": 501 + i, "name": f"Drop {i}"},
+             "verdict": {"call": "keep", "bid": None, "why": "still helps"}}
+            for i in range(12)
+        ]
+        context = {
+            "week": 12, "budget": 100, "budget_left": 55, "committed": 36, "minimum_bid": 0, "rivals": [60, 40],
+            "last_runs": [], "results": [("won", "Won Guy for $3")], "record": (3, 5), "claims": claims,
+            "claims_unread": False, "holes_now": ["TE: empty"], "gaps": ["Week 14: K bye"], "keeper_watch": [],
+            "candidates": candidates, "roster": [{"id": 500, "name": "Bench Guy", "slot": BENCH, "locked": False}],
+            "advice": "Paragraph.\n\n" + "\n\n".join(f"Note {i}." for i in range(5)), "advice_failed": False,
+            "past_claims": {},
+        }
+        blocks, _ = waivers.slack_layout(context, "Waivers week 12", "plain report")
+        assert len(blocks) <= slack.MAX_BLOCKS, f"got {len(blocks)} blocks (> {slack.MAX_BLOCKS})"
+        assert any(b.get("type") == "actions" for b in blocks), "pending claim buttons preserved"
+    finally:
+        del os.environ["SLACK_BUTTONS"]
 
 
 if __name__ == "__main__":

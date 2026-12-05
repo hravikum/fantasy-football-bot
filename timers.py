@@ -25,6 +25,7 @@ It reads two keys, from .env or the environment:
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -46,7 +47,7 @@ TIMERS = [
     ("waivers", "waivers", EVERY, [6], [7]),
     ("lineup", "lineup", EVERY, [9], [5]),
     ("game day, Sunday", "gameday", [0], list(range(7, 21)), GAME_DAY),
-    ("game day, Monday night", "gameday", [1], list(range(17, 21)), GAME_DAY),
+    ("game day, Monday night", "gameday", [1], list(range(17, 22)), GAME_DAY),
     ("game day, Thursday to Saturday", "gameday", [4, 5, 6], list(range(11, 21)), GAME_DAY),
     ("trades", "trades", EVERY, [8, 23], [3]),
 ]
@@ -72,11 +73,21 @@ def job(title, name, wdays, hours, minutes, token):
     }
 
 
+def _redact(text, *secrets):
+    """Keep API keys and Bearer tokens out of error output even if an API echoes the request."""
+    clean = re.sub(r"(?i)bearer\s+\S+", "Bearer <redacted>", text)
+    for secret in secrets:
+        if secret:
+            clean = clean.replace(secret, "<redacted>")
+    return clean
+
+
 def cronjob(method, path, key, body=None):
     response = requests.request(method, CRONJOB + path, json=body, timeout=30,
                                 headers={"Authorization": f"Bearer {key}"})
     if response.status_code != 200:
-        sys.exit(f"cron-job.org {method} {path} answered {response.status_code}: {response.text[:300]}")
+        detail = _redact(response.text[:300], key, os.getenv("GITHUB_DISPATCH_TOKEN"))
+        sys.exit(f"cron-job.org {method} {path} answered {response.status_code}: {detail}")
     return response.json()
 
 

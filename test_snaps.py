@@ -70,12 +70,37 @@ def test_a_failed_download_falls_back_to_the_stale_copy():
         raise requests.exceptions.ConnectionError("no network")
     requests.get = offline
     try:
-        assert snaps._fetch("https://example.com/file.csv", stale, 3600) == "yesterday"
+        assert snaps._fetch("https://example.com/file.csv", stale, 3600, sleep=lambda _: None) == "yesterday"
         try:
-            snaps._fetch("https://example.com/other.csv", folder / "other.csv", 3600)
+            snaps._fetch("https://example.com/other.csv", folder / "other.csv", 3600, sleep=lambda _: None)
             raise AssertionError("with nothing cached, the failure should surface")
         except requests.exceptions.ConnectionError:
             pass
+    finally:
+        requests.get = saved
+
+
+def test_fetch_retries_transient_5xx_and_writes_atomically():
+    class Reply:
+        def __init__(self, status, text=""):
+            self.status_code, self.text = status, text
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise requests.exceptions.HTTPError(response=self)
+
+    folder = Path(tempfile.mkdtemp())
+    target = folder / "snaps.csv"
+    calls = []
+    saved = requests.get
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        return Reply(503) if len(calls) < 2 else Reply(200, "week,offense_pct\n1,0.5\n")
+    requests.get = flaky
+    try:
+        assert snaps._fetch("https://example.com/snaps.csv", target, 3600, sleep=lambda _: None) == "week,offense_pct\n1,0.5\n"
+        assert len(calls) == 2 and target.read_text() == "week,offense_pct\n1,0.5\n"
+        assert list(folder.glob(".*.tmp")) == [], "no stray temp files left behind"
     finally:
         requests.get = saved
 

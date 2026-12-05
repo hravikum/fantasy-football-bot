@@ -17,6 +17,8 @@
 
 const REPO = "hravikum/fantasy-football-bot";
 const MAX_AGE = 300; // seconds: an older request is refused, so a copied one can't be sent again later
+const INTERACTIVE_TIMEOUT_MS = 2500; // Slack requires an interactive response within 3 seconds
+const BACKGROUND_TIMEOUT_MS = 8000;  // waitUntil thread replies have a longer budget
 
 export default {
   async fetch(request, env, ctx) {
@@ -27,8 +29,12 @@ export default {
     if (!(await fromSlack(request, body, env.SLACK_SIGNING_SECRET))) {
       return new Response("bad signature", { status: 401 });
     }
-    const payload = JSON.parse(new URLSearchParams(body).get("payload") || "{}");
-    if (!payload.user || payload.user.id !== env.SLACK_USER_ID) {
+    const payload = parseObject(new URLSearchParams(body).get("payload"));
+    if (!payload) {
+      return new Response("bad payload", { status: 400 });
+    }
+    if (!env.SLACK_USER_ID || !payload.user || typeof payload.user.id !== "string"
+        || payload.user.id !== env.SLACK_USER_ID) {
       return ok();
     }
     if (payload.type === "block_actions") {
@@ -48,7 +54,11 @@ export default {
 export async function fromSlack(request, body, secret, now = Date.now()) {
   const time = request.headers.get("x-slack-request-timestamp");
   const signature = request.headers.get("x-slack-signature") || "";
-  if (!secret || !time || Math.abs(now / 1000 - Number(time)) > MAX_AGE) {
+  if (!secret || !time || !/^\d+$/.test(time) || !signature.startsWith("v0=")) {
+    return false;
+  }
+  const seconds = Number(time);
+  if (!Number.isSafeInteger(seconds) || Math.abs(now / 1000 - seconds) > MAX_AGE) {
     return false;
   }
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret),
@@ -56,6 +66,18 @@ export async function fromSlack(request, body, secret, now = Date.now()) {
   const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`v0:${time}:${body}`));
   const expected = "v0=" + [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
   return sameText(expected, signature);
+}
+
+function parseObject(text) {
+  if (typeof text !== "string" || !text) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function sameText(a, b) {
@@ -88,10 +110,19 @@ async function tapped(payload, env, ctx) {
     return ok();
   }
   const where = whereFrom(payload);
-  if (action.action_id === "cancel") {   // Slack has already asked "Cancel this claim?"
-    return cancel(JSON.parse(action.value), where, env, ctx);
+  const data = parseObject(action.value);
+  if (!data) {
+    console.log(`invalid action value for ${action.action_id}`);
+    return ok();
   }
-  const view = forms[action.action_id](JSON.parse(action.value), where);
+  if (action.action_id === "cancel") {   // Slack has already asked "Cancel this claim?"
+    if (!data.a || !Number.isInteger(data.b) || data.b < 0) {
+      console.log("invalid cancel payload");
+      return ok();
+    }
+    return cancel(data, where, env, ctx);
+  }
+  const view = forms[action.action_id](data, where);
   const answer = await slack("views.open", { trigger_id: payload.trigger_id, view }, env);
   if (!answer.ok) {
     console.log(`views.open failed: ${answer.error}`);
@@ -164,9 +195,13 @@ export function changeForm(claim, where) {
 }
 
 async function submitChange(payload, env, ctx) {
-  const form = JSON.parse(payload.view.private_metadata);
-  const amount = Number(payload.view.state.values.amount.amount.value);
-  if (!Number.isInteger(amount) || amount < 0 || amount > form.f) {
+  const form = parseObject(payload.view && payload.view.private_metadata);
+  if (!form || !form.a || !Number.isInteger(form.f) || form.f < 0 || !Number.isInteger(form.b)) {
+    return errors({ amount: "This form is out of date. Close it and tap Change bid again." });
+  }
+  const rawAmount = payload.view.state?.values?.amount?.amount?.value;
+  const amount = Number(rawAmount);
+  if (rawAmount === undefined || rawAmount === "" || !Number.isInteger(amount) || amount < 0 || amount > form.f) {
     return errors({ amount: `A whole number of dollars from 0 to ${form.f}.` });
   }
   if (amount === form.b) {
@@ -194,7 +229,13 @@ async function cancel(claim, where, env, ctx) {
 }
 
 async function say(channel, ts, text, env, ctx) {
-  const posting = slack("chat.postMessage", { channel, thread_ts: ts, unfurl_links: false, text }, env);
+  const posting = slack("chat.postMessage", { channel, thread_ts: ts, unfurl_links: false, text }, env,
+    BACKGROUND_TIMEOUT_MS).then((answer) => {
+    if (!answer.ok) {
+      console.log(`chat.postMessage failed: ${answer.error}`);
+    }
+    return answer;
+  });
   if (ctx && ctx.waitUntil) {
     ctx.waitUntil(posting); // Slack gets its answer now; the note follows a moment later
   } else {
@@ -203,50 +244,62 @@ async function say(channel, ts, text, env, ctx) {
 }
 
 async function submit(payload, env, ctx) {
-  const form = JSON.parse(payload.view.private_metadata);
-  const values = payload.view.state.values;
-  const amount = Number(values.amount.amount.value);
-  if (!Number.isInteger(amount) || amount < 0 || amount > form.f) {
+  const form = parseObject(payload.view && payload.view.private_metadata);
+  if (!form || !Number.isInteger(form.p) || !Number.isInteger(form.f) || form.f < 0) {
+    return errors({ amount: "This form is out of date. Close it and tap Bid again." });
+  }
+  const values = payload.view.state?.values || {};
+  const rawAmount = values.amount?.amount?.value;
+  const amount = Number(rawAmount);
+  if (rawAmount === undefined || rawAmount === "" || !Number.isInteger(amount) || amount < 0 || amount > form.f) {
     return errors({ amount: `A whole number of dollars from 0 to ${form.f}.` });
   }
-  const chosen = values.drop.drop.selected_option;
+  const chosen = values.drop?.drop?.selected_option;
   const drop = chosen && chosen.value !== "none" ? Number(chosen.value) : null;
+  if (drop !== null && !Number.isInteger(drop)) {
+    return errors({ drop: "Pick a valid player to drop." });
+  }
   const dropName = drop === null ? null : chosen.text.text;
   const args = { player: form.p, name: form.n, bid: amount, drop, drop_name: dropName, ts: form.ts };
   const started = await startClaim(args, env);
   if (started.status !== 204) {
     return errors({ amount: `GitHub didn't start the bid (HTTP ${started.status}). Try again in a minute.` });
   }
-  const placing = slack("chat.postMessage", { channel: form.ch, thread_ts: form.ts, unfurl_links: false,
-    text: `Placing $${amount} on ${esc(form.n)}` + (drop === null ? "" : `, dropping ${esc(dropName)}`)
-      + "… the answer follows here in about half a minute." }, env);
-  if (ctx && ctx.waitUntil) {
-    ctx.waitUntil(placing); // the form closes now; the note follows a moment later
-  } else {
-    await placing;
-  }
+  await say(form.ch, form.ts, `Placing $${amount} on ${esc(form.n)}` + (drop === null ? "" : `, dropping ${esc(dropName)}`)
+    + "… the answer follows here in about half a minute.", env, ctx);
   return ok();
 }
 
 // The same request cron-job.org sends for the scheduled runs (timers.py), with the bid, change or cancel as
 // the job's input.
-function startClaim(args, env) {
-  return fetch(`https://api.github.com/repos/${REPO}/actions/workflows/bot.yml/dispatches`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "fantasy-bot-slack-worker",
-      "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: "main", inputs: { job: "claim", args: JSON.stringify(args) } }),
-  });
+async function startClaim(args, env) {
+  try {
+    return await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/bot.yml/dispatches`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "fantasy-bot-slack-worker",
+        "Content-Type": "application/json" },
+      body: JSON.stringify({ ref: "main", inputs: { job: "claim", args: JSON.stringify(args) } }),
+      signal: AbortSignal.timeout(INTERACTIVE_TIMEOUT_MS),
+    });
+  } catch (error) {
+    console.log(`GitHub dispatch failed: ${error && error.name ? error.name : error}`);
+    return { status: "timeout" };
+  }
 }
 
-async function slack(method, body, env) {
-  const resp = await fetch(`https://slack.com/api/${method}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
-    body: JSON.stringify(body),
-  });
-  return resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+async function slack(method, body, env, timeoutMs = INTERACTIVE_TIMEOUT_MS) {
+  try {
+    const resp = await fetch(`https://slack.com/api/${method}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+  } catch (error) {
+    return { ok: false, error: error && error.name ? error.name : String(error) };
+  }
 }
 
 function errors(byBlock) {

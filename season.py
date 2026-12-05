@@ -13,13 +13,13 @@ Usage: python3 season.py
 """
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
 
 import mailer
-from espn import ESPN, ESPNError
+from espn import ESPN, ESPNError, as_utc, atomic_write, from_ms
 
 OVER = 3
 GRACE = timedelta(hours=12)       # past Monday night's game
@@ -27,10 +27,10 @@ NOTICE = Path(__file__).with_name("cache") / "season_over.json"   # the season t
 
 
 def last_kickoff(schedule, period):
-    """The last NFL kickoff in that scoring period, from ESPN's pro schedule, or None."""
+    """The last NFL kickoff in that scoring period, from ESPN's pro schedule (UTC), or None."""
     times = [game["date"] for team in schedule["settings"]["proTeams"]
              for game in team.get("proGamesByScoringPeriod", {}).get(str(period), [])]
-    return datetime.fromtimestamp(max(times) / 1000) if times else None
+    return from_ms(max(times)) if times else None
 
 
 def is_over(league, espn, now):
@@ -41,7 +41,7 @@ def is_over(league, espn, now):
     if current > final:
         return True
     last = last_kickoff(espn._pro_schedule(), final)
-    return last is not None and now > last + GRACE
+    return last is not None and as_utc(now) > as_utc(last) + GRACE
 
 
 def notice(season):
@@ -53,7 +53,7 @@ def notice(season):
 
 
 def main(now=None, path=NOTICE):
-    now = now or datetime.now()
+    now = now or datetime.now(timezone.utc)
     try:
         espn = ESPN.from_env()
         over = is_over(espn.league("mSettings"), espn, now)
@@ -69,8 +69,7 @@ def main(now=None, path=NOTICE):
     if told != espn.season:
         print(f"The {espn.season} season is over. Every run from now on stops here.")
         if mailer.send(f"The {espn.season} season is over: pause the timers", notice(espn.season)):
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(json.dumps({"season": espn.season}))
+            atomic_write(path, json.dumps({"season": espn.season}))
     return OVER
 
 

@@ -100,11 +100,21 @@ def placed_by_probe(claim_id):
     return LOG.exists() and f"{PLACED}{claim_id}\n" in LOG.read_text()
 
 
+def hidden(value):
+    """Account ids out of anything printed or logged raw: SWID/memberId never belong in logs."""
+    if isinstance(value, dict):
+        return {k: "<hidden>" if "member" in k.lower() or k.lower() in ("owners", "swid", "primaryowner")
+                else hidden(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [hidden(v) for v in value]
+    return value
+
+
 def _send(what, write):
     """Send it and say what came back. True if ESPN took it."""
     say(f"Sending: {what}")
     try:
-        say(f"ESPN answered: {json.dumps(write())[:1500]}")
+        say(f"ESPN answered: {json.dumps(hidden(write()))[:1500]}")
         return True
     except ESPNError as error:
         say(f"ESPN refused it or answered oddly: {error}")
@@ -163,7 +173,7 @@ def main(argv):
         records = find(espn.league("mPendingTransactions"), argv[1]) + find(espn.league("mTransactions2", week=week),
                                                                            argv[1])
         for record in records:
-            say(json.dumps(record))
+            say(json.dumps(hidden(record)))
         say(f"{len(records)} record(s) of {argv[1]} this week." if records else
             "ESPN has no record of that claim id this week; check the id.")
         return 0
@@ -200,7 +210,7 @@ def main(argv):
         except ESPNError as error:
             say(f"ESPN refused or answered oddly: {error}")
             return 1
-        say(f"ESPN answered: {json.dumps(result)[:1500]}")
+        say(f"ESPN answered: {json.dumps(hidden(result))[:1500]}")
         say("Reading it back:")
         still, _ = read_back(espn, week, result.get("id"))
         say(f"\nPending: {'yes' if still else 'not found in mPendingTransactions'}. Claim id {result.get('id')}")

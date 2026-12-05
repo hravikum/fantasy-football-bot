@@ -276,6 +276,20 @@ def test_slack_puts_the_two_sides_next_to_each_other_with_both_teams_totals():
     assert "Read-only: nothing was proposed or sent to ESPN." in blocks[4]["elements"][0]["text"]
 
 
+def test_report_failure_does_not_suppress_when_alert_delivery_fails():
+    path = Path(tempfile.mkdtemp()) / "trades_failed_on.txt"
+    calls = []
+    assert trades.report_failure("boom", path=path, today=date(2026, 11, 20),
+                                 send=lambda *a: calls.append("fail") and False) is False
+    assert not path.exists(), "failed alert delivery must not suppress retries later the same day"
+    assert trades.report_failure("boom", path=path, today=date(2026, 11, 20),
+                                 send=lambda *a: calls.append("ok") or True) is True
+    assert path.exists() and path.read_text().strip() == "2026-11-20"
+    assert trades.report_failure("boom", path=path, today=date(2026, 11, 20),
+                                 send=lambda *a: calls.append("dup") or True) is False
+    assert calls == ["fail", "ok"]
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

@@ -1,0 +1,37 @@
+name: CI
+
+# Offline tests only: runs every Python unit suite, the Cloudflare Worker suite, and shell syntax
+# checks with zero secrets and no network writes.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    env:
+      TZ: America/New_York
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -r requirements.txt
+      - name: Shell syntax checks
+        run: bash -n hosted_run.sh run.sh seed_state.sh install_schedule.sh
+      - name: Python offline test suites
+        run: |
+          for f in test_*.py; do
+            echo "=== $f ==="
+            python "$f"
+          done
+      - name: Cloudflare Worker offline tests
+        run: node slack-worker/worker.test.js

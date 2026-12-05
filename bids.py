@@ -29,7 +29,7 @@ import json
 from collections import defaultdict
 from datetime import datetime, timedelta
 
-from espn import ESPNError, parse_roster_entry
+from espn import ESPNError, as_utc, from_ms, parse_roster_entry, to_eastern
 from values import games_played
 
 OUTBID = "FAILED_INVALIDPLAYERSOURCE"    # a live bid that lost: by the time it ran, he was someone else's
@@ -66,7 +66,7 @@ def all_bids(espn, week):
                     bids.append({"week": played, "team_id": transaction.get("teamId"),
                                  "status": transaction.get("status"), "bid": transaction.get("bidAmount") or 0,
                                  "player_id": item.get("playerId"), "drop_id": drop,
-                                 "processed": datetime.fromtimestamp(stamp / 1000) if stamp else None})
+                                 "processed": from_ms(stamp) if stamp else None})
     return bids
 
 
@@ -114,7 +114,7 @@ def auctions(bids, me):
     grouped = defaultdict(list)
     for bid in bids:
         if bid["status"] not in NOT_BIDS and bid["processed"]:
-            grouped[(bid["player_id"], bid["processed"].date())].append(bid)
+            grouped[(bid["player_id"], to_eastern(bid["processed"]).date())].append(bid)
     found = []
     for (player_id, _), field in grouped.items():
         winner = next((b for b in field if b["status"] == "EXECUTED"), None)
@@ -141,9 +141,10 @@ def last_night(bids, me, now):
     if not done:
         return []
     latest = max(b["processed"] for b in done)
-    if now - latest > LAST_NIGHT:
+    if as_utc(now) - as_utc(latest) > LAST_NIGHT:
         return []
-    run = [b for b in done if b["processed"].date() == latest.date()]
+    latest_day = to_eastern(latest).date()
+    run = [b for b in done if to_eastern(b["processed"]).date() == latest_day]
     found = []
     for mine in (b for b in run if b["team_id"] == me):
         field = [b for b in run if b["player_id"] == mine["player_id"]]

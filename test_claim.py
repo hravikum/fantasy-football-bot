@@ -25,7 +25,7 @@ class Session:
     def __init__(self, reply):
         self.reply, self.sent = reply, []
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, headers=None, timeout=None):
         self.sent.append((url, json))
         return self.reply
 
@@ -239,6 +239,19 @@ def test_a_refused_write_changes_nothing_and_says_to_cancel_by_hand():
 def test_the_probe_shows_every_record_of_a_claim_in_full():
     code, printed, _ = probe_with_log(["--show", "abc"], ProbeWire(), placed=())
     assert code == 0 and '"subOrder": 1' in printed and "record(s) of abc this week" in printed
+
+
+def test_the_probe_hides_member_ids_and_swid_in_logs_and_output():
+    secret = "{59224DF3-3D81-436F-9FB4-FF816CB8C0BF}"
+    league = ProbeWire()
+    league.pending[0]["memberId"] = secret
+    league.pending[0]["owners"] = [secret]
+    orig_cancel = league.cancel_claim
+    league.cancel_claim = lambda tid, week, cid: dict(orig_cancel(tid, week, cid), memberId=secret)
+    code, printed, logged = probe_with_log(["--show", "abc"], league, placed=())
+    assert code == 0 and secret not in printed and secret not in logged and '"<hidden>"' in printed
+    code, printed, logged = probe_with_log(["--cancel", "abc"], league)
+    assert code == 0 and secret not in printed and secret not in logged and '"<hidden>"' in printed
 
 
 class Posts(Session):
@@ -467,10 +480,21 @@ def test_a_change_is_checked_against_your_faab_and_the_bid_you_have():
 
 
 def test_a_shadow_run_changes_and_cancels_nothing():
-    for args in (CHANGE, CANCEL):
-        wire = Wire(pending=[SHIPLEY])
-        code, posted, printed = bid(wire, live=False, args=args)
-        assert code == 0 and posted == [] and wire.changed == wire.cancelled == [] and "(shadow run: would have" in printed
+    import os
+    saved_mail, saved_buttons = os.environ.get("MAIL_TO_LOG"), os.environ.get("SLACK_BUTTONS")
+    os.environ["MAIL_TO_LOG"], os.environ["SLACK_BUTTONS"] = "1", "true"
+    try:
+        for args in (CHANGE, CANCEL):
+            LAYOUTS.clear()
+            wire = Wire(pending=[SHIPLEY])
+            code, posted, printed = bid(wire, live=False, args=args)
+            assert code == 0 and wire.changed == wire.cancelled == []
+            assert len(posted) == 1 and "(shadow run: would have" in posted[0][0]
+            assert "BOT_LIVE is not true" in posted[0][0] and "(shadow run: would have" in printed
+            assert LAYOUTS[-1] == [[LAYOUTS[-1][0][0]]], "no live Change/Cancel buttons on shadow replies"
+    finally:
+        os.environ.pop("MAIL_TO_LOG", None) if saved_mail is None else os.environ.update(MAIL_TO_LOG=saved_mail)
+        os.environ.pop("SLACK_BUTTONS", None) if saved_buttons is None else os.environ.update(SLACK_BUTTONS=saved_buttons)
 
 
 def test_espns_refusal_to_change_or_cancel_is_said_in_the_thread():
@@ -521,10 +545,57 @@ def test_a_bid_with_room_on_the_roster_drops_nobody():
 
 
 def test_a_shadow_run_checks_and_sends_nothing():
-    wire = Wire()
-    code, posted, printed = bid(wire, live=False)
-    assert code == 0 and wire.claimed == [] and posted == []
-    assert "(shadow run: would have bid $3 on *Nobody Wanted*, dropping *Bench Guy*)" in printed
+    import os
+    saved_mail, saved_buttons = os.environ.get("MAIL_TO_LOG"), os.environ.get("SLACK_BUTTONS")
+    os.environ["MAIL_TO_LOG"], os.environ["SLACK_BUTTONS"] = "1", "true"
+    try:
+        LAYOUTS.clear()
+        wire = Wire()
+        code, posted, printed = bid(wire, live=False)
+        assert code == 0 and wire.claimed == []
+        assert len(posted) == 1
+        assert "(shadow run: would have placed $3 on *Nobody Wanted*, dropping *Bench Guy* — BOT_LIVE is not true)" in posted[0][0]
+        assert posted[0][0] in printed
+        assert LAYOUTS[-1] == [[LAYOUTS[-1][0][0]]], "no live Change/Cancel buttons on shadow replies"
+    finally:
+        os.environ.pop("MAIL_TO_LOG", None) if saved_mail is None else os.environ.update(MAIL_TO_LOG=saved_mail)
+        os.environ.pop("SLACK_BUTTONS", None) if saved_buttons is None else os.environ.update(SLACK_BUTTONS=saved_buttons)
+
+
+def test_faab_left_reconciles_against_executed_claims_when_counter_is_zero():
+    class SilentCounterWire(Wire):
+        def league(self, *views, week=None, headers=None):
+            if "mTransactions2" in views and week == 5:
+                return {"transactions": [
+                    {"id": "t1", "teamId": 13, "type": "WAIVER", "status": "EXECUTED", "bidAmount": 85,
+                     "items": [{"type": "ADD", "playerId": 900}]},
+                    {"id": "t2", "teamId": 4, "type": "WAIVER", "status": "EXECUTED", "bidAmount": 50,
+                     "items": [{"type": "ADD", "playerId": 901}]},
+                ]}
+            return super().league(*views, week=week, headers=headers)
+
+    wire = SilentCounterWire(spent=0)
+    code, posted, _ = bid(wire, args=dict(BID, bid=20))
+    assert code == 0 and wire.claimed == [], "must block over-budget bid when counter reads 0"
+    assert "$20 is more than the $15 of FAAB you have left." in posted[0][0]
+
+
+def test_claim_rejects_boolean_bid_and_non_dict_args_and_reads_back_on_espn_error():
+    for bad in ([], "not a dict", dict(BID, bid=True), dict(BID, bid=2.5)):
+        try:
+            claim.main(True, bad)
+            raise AssertionError(f"expected ValueError for {bad!r}")
+        except ValueError:
+            pass
+
+    class UnclearClaimWire(Wire):
+        def claim(self, team_id, week, add_id, drop_id=None, bid=0):
+            self.claimed.append((team_id, week, add_id, drop_id, bid))
+            self.pending.append(_pending_claim(bid))
+            raise ESPNError("ESPN answered with no status, not PENDING")
+
+    code, posted, _ = bid(UnclearClaimWire())
+    assert code == 0 and posted[0][0].startswith(":white_check_mark:"), "read-back settles unclear ESPNError"
 
 
 def test_espns_refusal_is_said_in_the_thread():
