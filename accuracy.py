@@ -25,10 +25,13 @@ def collect(espn):
     Walks the roster view a week at a time: ESPN's player cards keep old results but not the
     projections that were made beforehand, and it's the pair that matters here.
     """
-    week = espn.league("mSettings")["scoringPeriodId"]
+    league = espn.league("mSettings")
+    week = league["scoringPeriodId"]
+    final = (league.get("status") or {}).get("finalScoringPeriod") or week
+    last = min(week - 1, final)
     byes = espn.bye_weeks()
     rows = []
-    for played in range(1, week):
+    for played in range(1, last + 1):
         data = espn.league("mRoster", week=played)
         for team in data.get("teams", []):
             for entry in team.get("roster", {}).get("entries", []):
@@ -44,7 +47,7 @@ def collect(espn):
                              "projected": round(player["projection"], 1),
                              "actual": round(player["actual"], 1),
                              "error": round(player["actual"] - player["projection"], 1)})
-    return week, rows
+    return last + 1, rows
 
 
 def correlation(pairs):

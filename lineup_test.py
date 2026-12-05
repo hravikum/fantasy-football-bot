@@ -119,6 +119,8 @@ def score(rows, slot_counts):
 
 def against_espn(results, method):
     """(points a week, how far that is from ESPN's lineup, the standard error of the gap, weeks the lineup differed)."""
+    if not results:
+        return 0.0, 0.0, None, 0
     gaps = [result[method][0] - result["espn"][0] for result in results]
     n = len(gaps)
     mean = sum(gaps) / n

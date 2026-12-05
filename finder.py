@@ -20,7 +20,7 @@ Usage:
 """
 import sys
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from itertools import combinations
 
 import keepers
@@ -28,7 +28,7 @@ import mailer
 import odds
 import slack
 import trades
-from espn import ESPN, ESPNError
+from espn import ESPN, ESPNError, as_utc, to_eastern
 
 CONTENDER = 0.20       # chance of a playoff spot that makes a team a buyer
 GETS = 4               # per team: its best keepers you could get, its own best left out
@@ -55,7 +55,8 @@ def evaluate(ctx, partner, give, get, left, my_value):
         return None
     w_you, w_them = trades.windows(result["you"]["weeks"], ctx), trades.windows(result["them"]["weeks"], ctx)
     gone = {p["id"] for p in give} | {p["id"] for p in result["you"]["dropped"]}
-    after = [p for p in ctx["rosters"][ctx["me"]] if p["id"] not in gone] + list(get) + result["you"]["added"]
+    # Exclude simulated free-agent pickups from keeper credit: you could add a free agent without trading.
+    after = [p for p in ctx["rosters"][ctx["me"]] if p["id"] not in gone] + list(get)
     keeper, value = keepers.best(after)
     return {"partner": partner, "give": list(give), "get": list(get), "result": result,
             "keeper": keeper, "keeper_gain": value - my_value,
@@ -75,8 +76,10 @@ def find(ctx, model, left):
     now = model.run()
     base = now[me][0]
     per_point = {period: (after - base) / odds.BUMP for period, after in odds.point_values(model, me).items()}
-    mine = ctx["rosters"][me]
-    my_keeper, my_value = keepers.best(mine)
+    full_mine = ctx["rosters"][me]
+    my_keeper, my_value = keepers.best(full_mine)
+    # Don't pitch INJURY_RESERVE players to contenders (many IR players are out for the season).
+    mine = [p for p in full_mine if p["injury_status"] != "INJURY_RESERVE"]
 
     found, seen = [], set()
     def consider(deal):
@@ -128,7 +131,7 @@ def find(ctx, model, left):
 def describe(deals, base, mine, ctx, deadline=None):
     names = ctx["names"]
     lines = [f"Trade ideas, {datetime.now():%a %b %d %I:%M %p}"
-             + (f" (deadline {deadline:%a %b %d, %I:%M %p})" if deadline else ""), ""]
+             + (f" (deadline {to_eastern(deadline):%a %b %d, %I:%M %p})" if deadline else ""), ""]
     keeper, value = mine
     lines.append(f"Your chance of finishing last now: {base:.0%}. Your best keeper now: "
                  + (f"{keepers.label(keeper)} ({value:+.0f})" if keeper else "nobody beats the pick he'd cost") + ".")
@@ -166,7 +169,7 @@ def describe(deals, base, mine, ctx, deadline=None):
 def main(argv):
     espn = ESPN.from_env()
     ctx = trades.gather(espn)
-    ctx["process_at"] = datetime.now() + timedelta(hours=ctx["review_hours"])
+    ctx["process_at"] = datetime.now(timezone.utc) + timedelta(hours=ctx["review_hours"])
     values = keepers.load()
     draft = espn.league("mDraftDetail").get("draftDetail", {})
     kept, drafted = keepers.kept_rounds(draft), keepers.drafted_rounds(draft)
@@ -176,8 +179,8 @@ def main(argv):
     if not facts["left"]:
         print("The regular season is over.")
         return 0
-    if facts["deadline"] and datetime.now() > facts["deadline"]:
-        print(f"The trade deadline passed {facts['deadline']:%a %b %d}.")
+    if facts["deadline"] and datetime.now(timezone.utc) > as_utc(facts["deadline"]):
+        print(f"The trade deadline passed {to_eastern(facts['deadline']):%a %b %d}.")
         return 0
     deals, base, mine = find(ctx, model, facts["left"])
     body = describe(deals, base, mine, ctx, facts["deadline"])

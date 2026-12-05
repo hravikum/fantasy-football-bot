@@ -99,7 +99,10 @@ def report(week, players):
              f"Average miss on what a player scored a game over his next {LOOKAHEAD} weeks, at the weight values.py uses:",
              f"{'POS':<5} {'WEEKS':>6} {'ESPN SEASON/17':>15} {'LEVEL':>7} {'CHANGE':>8}"]
     summary = compare(players)
-    row = lambda name, n, espn, ours: f"{name:<5} {n:>6} {espn:>15.2f} {ours:>7.2f} {100 * (ours - espn) / espn:>+7.0f}%"
+    row = lambda name, n, espn, ours: (
+        f"{name:<5} {n:>6} {espn:>15.2f} {ours:>7.2f} "
+        + (f"{100 * (ours - espn) / espn:>+7.0f}%" if espn else f"{'n/a':>8}")
+    )
     lines += [row(position, *summary[position]) for position in ORDER if position in summary]
     if overall(summary):
         lines.append(row("ALL", sum(n for n, _, _ in summary.values()), *overall(summary)))

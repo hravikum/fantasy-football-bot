@@ -22,10 +22,12 @@ Runs in shadow only for now: shadow.py ranks the wire with it beside the current
 """
 import csv
 import io
+import math
 from datetime import datetime
 
 import snaps
 import values
+from espn import EASTERN, as_utc, to_eastern
 from values import GAMES_PER_SEASON
 
 URL = "https://github.com/ffverse/ffopportunity/releases/download/latest-data/ep_weekly_{season}.csv"
@@ -60,9 +62,12 @@ RECENT = 2
 
 
 def _number(value):
+    if value in (None, "", "NA"):
+        return 0.0
     try:
-        return float(value) if value not in ("", "NA") else 0.0
-    except ValueError:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else 0.0
+    except (TypeError, ValueError):
         return 0.0
 
 
@@ -74,11 +79,12 @@ def game_points(row):
 
 
 def kickoffs(schedule_text):
-    """{game id: kickoff}, local (Eastern) time as nflverse's schedule gives it."""
+    """{game id: kickoff}, Eastern time (America/New_York) as nflverse's schedule gives it."""
     found = {}
     for row in csv.DictReader(io.StringIO(schedule_text)):
         if row.get("gameday") and row.get("gametime"):
-            found[row["game_id"]] = datetime.fromisoformat(f"{row['gameday']}T{row['gametime']}")
+            found[row["game_id"]] = datetime.fromisoformat(f"{row['gameday']}T{row['gametime']}").replace(
+                tzinfo=EASTERN)
     return found
 
 
@@ -97,17 +103,27 @@ def join(players_text, weekly_text, schedule_text=""):
         espn_id = snaps._espn_id(row.get("espn_id"))
         if espn_id and row.get("gsis_id"):
             to_espn[row["gsis_id"]] = espn_id
-    found, team_of, covered = {}, {}, {}
+    found, team_by_week, covered = {}, {}, {}
     for row in csv.DictReader(io.StringIO(weekly_text)):
         week = int(_number(row.get("week")))
+        if not 1 <= week <= 18:
+            continue
         covered.setdefault(week, set()).add(row.get("posteam"))
         espn_id = to_espn.get(row.get("player_id"))
         if espn_id is not None:
             found.setdefault(espn_id, {})[week] = game_points(row) + (starts.get(row.get("game_id")),)
-            if week >= team_of.get(espn_id, (0, None))[0]:
-                team_of[espn_id] = (week, row.get("posteam"))
-    played = {espn_id: {week for week, teams in covered.items() if team in teams}
-              for espn_id, (_, team) in team_of.items()}
+            team_by_week.setdefault(espn_id, {})[week] = row.get("posteam")
+    played = {}
+    for espn_id, weeks_teams in team_by_week.items():
+        ordered = sorted(weeks_teams.items())
+        his_played = set()
+        for week, teams in covered.items():
+            # Use the team he was on at or most recently before this week (handles mid-season trades);
+            # for weeks before his first appearance, fall back to his earliest recorded team.
+            team = next((t for w, t in reversed(ordered) if w <= week), ordered[0][1])
+            if team in teams:
+                his_played.add(week)
+        played[espn_id] = his_played
     return found, played, max(covered, default=0)
 
 
@@ -188,13 +204,22 @@ def scored_after(weeks, week, logged_at, ahead):
     Used by shadow.py's scorecard and tally and by rate_test.py's wire check.
     """
     when = datetime.fromisoformat(logged_at)
-    before_the_week = when.weekday() in (1, 2) or (when.weekday() == 3 and when.hour < 20)
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=EASTERN)
+    when_et = to_eastern(when)
+    when_utc = as_utc(when)
+    before_the_week = when_et.weekday() in (1, 2) or (when_et.weekday() == 3 and when_et.hour < 20)
     found = []
     for game_week, row in sorted(weeks.items()):
         if not week <= game_week < week + ahead:
             continue
         kickoff = row[2] if len(row) > 2 else None
-        if (kickoff > when) if kickoff else (game_week > week or before_the_week):
+        if kickoff is not None:
+            kickoff_aware = kickoff.replace(tzinfo=EASTERN) if kickoff.tzinfo is None else kickoff
+            is_after = as_utc(kickoff_aware) > when_utc
+        else:
+            is_after = game_week > week or before_the_week
+        if is_after:
             found.append(row[1])
     return found
 

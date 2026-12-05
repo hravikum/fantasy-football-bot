@@ -36,7 +36,12 @@ def load():
                                                      snaps.CACHE / "dp_values.csv", VALUES_MAX_AGE)))
     ids = csv.DictReader(io.StringIO(snaps._fetch(f"{FILES}/db_playerids.csv",
                                                   snaps.CACHE / "dp_playerids.csv", IDS_MAX_AGE)))
-    to_espn = {row["fantasypros_id"]: snaps._espn_id(row.get("espn_id")) for row in ids if row.get("fantasypros_id")}
+    to_espn = {}
+    for row in ids:
+        fp_id = row.get("fantasypros_id")
+        espn_id = snaps._espn_id(row.get("espn_id"))
+        if fp_id and espn_id is not None:
+            to_espn[fp_id] = espn_id
     rows = [row for row in values if _number(row.get("ecr_1qb")) is not None]
     rows.sort(key=lambda row: _number(row["ecr_1qb"]))
     found = {}
@@ -50,7 +55,8 @@ def load():
 
 def _number(text):
     try:
-        return float(text)
+        parsed = float(text)
+        return parsed if math.isfinite(parsed) else None
     except (TypeError, ValueError):
         return None
 
@@ -91,7 +97,7 @@ def attach(players, values, kept, teams, drafted=None):
     for player in players:
         found = values.get(player["id"])
         cost = COST_AFTER.get(kept.get(player["id"]))
-        player["not_keepable"] = not keepable(player["id"], kept, drafted)
+        player["not_keepable"] = (not keepable(player["id"], kept, drafted)) or (cost is None)
         if not found or cost is None or player["not_keepable"]:
             player["keeper"] = None
             continue
@@ -169,6 +175,8 @@ def main():
     espn = ESPN.from_env()
     ctx = trades.gather(espn)
     draft = espn.league("mDraftDetail").get("draftDetail", {})
+    if not draft.get("picks"):
+        print("(warning: ESPN returned no draft picks; keepability cannot be verified)")
     values, kept, drafted = load(), kept_rounds(draft), drafted_rounds(draft)
     print(f"Draft: {len(drafted)} picks read, {len(kept)} marked as keepers")
     for roster in ctx["rosters"].values():

@@ -9,6 +9,7 @@ copy is used rather than nothing.
 """
 import csv
 import io
+import math
 import os
 import tempfile
 import time
@@ -88,9 +89,20 @@ def load(season):
 def _espn_id(value):
     """ESPN ids arrive as '4258173', or '4258173.0' depending on what wrote the file."""
     try:
-        return int(float(value))
+        parsed = float(value)
+        return int(parsed) if math.isfinite(parsed) else None
     except (TypeError, ValueError):
         return None
+
+
+def _snap_percent(value):
+    if value in (None, "", "NA"):
+        return 0
+    try:
+        parsed = float(value)
+        return round(parsed * 100) if math.isfinite(parsed) else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def join(players_text, snaps_text):
@@ -104,12 +116,20 @@ def join(players_text, snaps_text):
     for row in csv.DictReader(io.StringIO(snaps_text)):
         if row.get("game_type", "REG") != "REG":
             continue
-        week = int(row["week"])
+        try:
+            raw_week = float(row.get("week") or "")
+            if not math.isfinite(raw_week):
+                continue
+            week = int(raw_week)
+        except (TypeError, ValueError):
+            continue
+        if week <= 0:
+            continue
         latest = max(latest, week)
         espn_id = to_espn.get(row.get("pfr_player_id"))
         if espn_id is None:
             continue
-        percent = round(float(row["offense_pct"] or 0) * 100)
+        percent = _snap_percent(row.get("offense_pct"))
         weeks = shares.setdefault(espn_id, {})
         weeks[week] = max(percent, weeks.get(week, 0))
     return shares, latest

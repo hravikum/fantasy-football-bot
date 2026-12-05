@@ -28,7 +28,7 @@ import mailer
 import slack
 import trades
 import wins
-from espn import BENCH, IR, ESPN, ESPNError
+from espn import BENCH, IR, ESPN, ESPNError, from_ms, to_eastern
 from lineup import expected_points, plan
 from waivers import lineup_value_and_holes, schedule_ahead, shortfalls
 
@@ -174,9 +174,16 @@ class Model:
                         won[b] += 1
                         if beat is not None:
                             beat[(b, a)] += 1
+                    else:
+                        won[a] += 0.5
+                        won[b] += 0.5
+                        if beat is not None:
+                            beat[(a, b)] += 0.5
+                            beat[(b, a)] += 0.5
                     if watch is not None and index.get(watch) in (a, b):
                         mine, theirs = (a, b) if a == index[watch] else (b, a)
-                        matchup[self.periods[k]] += score[mine] > score[theirs]
+                        matchup[self.periods[k]] += (1.0 if score[mine] > score[theirs]
+                                                     else 0.5 if score[mine] == score[theirs] else 0.0)
                 if self.with_median:
                     middle = median(score)
                     for i in range(n):
@@ -240,7 +247,8 @@ def build(espn, ctx=None, sims=SIMS):
         means[period] = {}
         for team in teams:
             points = sum(per_team[team][w][0] for w in ws)
-            share = (sum(per_team[team][w][1] for w in ws) / len(ws)) if ws else 0.0
+            # Independent weekly variances sum across multi-week matchup periods: sd * sqrt(sum(share_w)).
+            share = sum(per_team[team][w][1] for w in ws)
             means[period][team] = (points, share)
     pairs = defaultdict(list)
     for m in schedule:
@@ -258,7 +266,7 @@ def build(espn, ctx=None, sims=SIMS):
     facts = {"names": ctx["names"], "me": ctx["me"], "week": ctx["week"], "left": left, "sd": sd, "rule": rule,
              "with_median": with_median, "mismatched": mismatched, "done": done, "spots": spots,
              "records": {t["id"]: (t.get("record") or {}).get("overall") or {} for t in league["teams"]},
-             "deadline": datetime.fromtimestamp(deadline / 1000) if deadline else None,
+             "deadline": from_ms(deadline) if deadline else None,
              "divisions": len(settings["scheduleSettings"].get("divisions") or []) > 1,
              "ahead": ahead, "holes": holes, "later": later}
     return model, facts
@@ -330,7 +338,7 @@ def describe(model, facts):
         check += f", and match the schedule for all {len(model.teams)} teams"
     lines.append(f"Check: {check}.")
     if facts["deadline"]:
-        lines.append(f"Trade deadline: {facts['deadline']:%a %b %d, %I:%M %p}.")
+        lines.append(f"Trade deadline: {to_eastern(facts['deadline']):%a %b %d, %I:%M %p}.")
     return "\n".join(lines)
 
 

@@ -424,6 +424,25 @@ def test_auctions_report_says_when_nothing_has_run():
     assert "No claims have processed yet" in auctions.report("League", 1, [], RUN)
 
 
+def test_accuracy_collect_caps_at_final_scoring_period():
+    class OffseasonESPN:
+        season = 2025
+        def __init__(self):
+            self.weeks_read = []
+        def league(self, view, week=None):
+            if view == "mSettings":
+                return {"scoringPeriodId": 19, "status": {"finalScoringPeriod": 17}}
+            self.weeks_read.append(week)
+            return {"teams": []}
+        def bye_weeks(self):
+            return {}
+
+    espn = OffseasonESPN()
+    week, rows = accuracy.collect(espn)
+    assert espn.weeks_read == list(range(1, 18)), f"must stop at finalScoringPeriod=17, read {espn.weeks_read}"
+    assert week == 18 and rows == []
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

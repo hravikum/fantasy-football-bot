@@ -104,6 +104,25 @@ def test_the_report_marks_each_teams_own_best():
     assert text.index(theirs[0]["name"]) < text.index(theirs[1]["name"]), "best surplus first"
 
 
+def test_round_two_keeper_is_marked_not_keepable_and_nan_or_blank_id_handled():
+    roster = [on(1012)]
+    keepers.attach(roster, values(), kept={1012: 2}, teams=TEAMS, drafted={1012: 2})
+    assert roster[0]["keeper"] is None and roster[0]["not_keepable"] is True
+    assert keepers._number("NaN") is None and keepers._number("inf") is None and keepers._number("12.5") == 12.5
+
+    # Duplicate fantasypros_id row with blank espn_id must not overwrite the valid espn_id.
+    import snaps
+    saved = snaps._fetch
+    vals_csv = "fp_id,player,ecr_1qb,value_1qb,age\nfp1,Star,1.0,9000,23\nfp2,Bad,NaN,9999,24\n"
+    ids_csv = "fantasypros_id,espn_id\nfp1,4258173\nfp1,\nfp2,999999\n"
+    snaps._fetch = lambda url, *a, **k: vals_csv if "values" in url else ids_csv
+    try:
+        loaded = keepers.load()
+        assert 4258173 in loaded and 999999 not in loaded
+    finally:
+        snaps._fetch = saved
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

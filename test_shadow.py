@@ -363,6 +363,22 @@ def test_tuesday_is_the_day():
     assert shadow.is_summary_day(datetime(2026, 11, 24)) and not shadow.is_summary_day(datetime(2026, 11, 25))
 
 
+def test_upgrade_writes_atomically_and_helpers_handle_missing_csv_columns():
+    folder = Path(tempfile.mkdtemp())
+    log = folder / "shadow.csv"
+    log.write_text("logged_at,week,player_id,name,position,level\n2026-10-01T06:07,5,1,Test WR,WR,8.0\n")
+    shadow.upgrade(log)
+    rows = shadow.read(log)
+    assert len(rows) == 1 and list(rows[0].keys()) == shadow.FIELDS
+    assert list(folder.glob(".*.tmp")) == []
+    # Legacy/drifted row missing optional columns must not raise KeyError.
+    sparse = {"position": "WR", "level": "7.5"}
+    assert shadow.rate_shown(sparse) == "7.5"
+    assert shadow.gap(sparse) is None
+    assert shadow.flagged(sparse) is False
+    assert shadow.disagreements([sparse]) == []
+
+
 if __name__ == "__main__":
     tests = [(name, fn) for name, fn in sorted(vars().items()) if name.startswith("test_")]
     failures = 0

@@ -43,6 +43,18 @@ def level(prior, scores, prior_games, drift=DRIFT):
     return estimate
 
 
+def _has_played_stats(raw):
+    """True when ESPN's stat dict represents a game the player actually appeared in.
+
+    A line containing only stat 210 (games played) == 0 is an inactive/missed game, not a 0-pt game.
+    """
+    if not raw:
+        return False
+    if raw.get("210") == 0 and not any(v for k, v in raw.items() if k != "210"):
+        return False
+    return True
+
+
 def finished_games(card, season, before_week):
     """ESPN's stat line for each game he has finished this season, in no particular order.
 
@@ -51,7 +63,7 @@ def finished_games(card, season, before_week):
     """
     return [line for line in card.get("stats", [])
             if line.get("statSourceId") == 0 and line.get("seasonId") == season
-            and line.get("statSplitTypeId") != 2 and line.get("stats")
+            and line.get("statSplitTypeId") != 2 and _has_played_stats(line.get("stats"))
             and line.get("appliedTotal") is not None
             and 0 < (line.get("scoringPeriodId") or 0) < before_week]
 

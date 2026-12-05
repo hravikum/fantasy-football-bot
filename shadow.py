@@ -16,6 +16,7 @@ Usage:
 """
 import csv
 import html
+import io
 import sys
 from collections import defaultdict
 from datetime import date, datetime
@@ -28,7 +29,7 @@ import slack
 import values
 import waivers
 import wins
-from espn import BENCH, nfl_season, parse_roster_entry
+from espn import BENCH, atomic_write, nfl_season, parse_roster_entry
 from lineup import CANT_PLAY, plan
 from values import GAMES_PER_SEASON, season_pace
 
@@ -199,10 +200,11 @@ def upgrade(path):
     if header == FIELDS:
         return
     rows = read(path)
-    with open(path, "w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FIELDS, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=FIELDS, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(rows)
+    atomic_write(path, buf.getvalue())
 
 
 def read(path=None):
@@ -256,20 +258,22 @@ def rate_shown(row):
     and those lists value him at his level."""
     if row.get("active") == "0":
         return "idle"
-    return f"{float(row['rate']) if row['rate'] else float(row['level']):.1f}"
+    raw = row.get("rate") or row.get("level")
+    return f"{float(raw):.1f}" if raw else "-"
 
 
 def gap(row):
     """How far his rate is over ESPN's season projection a game; None without a rate."""
-    return float(row["rate"]) - float(row["espn"]) if row["rate"] and row["espn"] else None
+    rate_val, espn_val = row.get("rate"), row.get("espn")
+    return float(rate_val) - float(espn_val) if rate_val and espn_val else None
 
 
 def flagged(row):
     """Hidden value: playing lately, better than your worst bench player there and than MIN_RATE, and
     HIDDEN over ESPN."""
-    return (row["position"] in rates.RATED and row.get("active") == "1" and gap(row) is not None
-            and gap(row) >= HIDDEN and float(row["rate"]) >= MIN_RATE
-            and (not row.get("bench_floor") or float(row["rate"]) > float(row["bench_floor"])))
+    return (row.get("position") in rates.RATED and row.get("active") == "1" and gap(row) is not None
+            and gap(row) >= HIDDEN and float(row.get("rate") or 0) >= MIN_RATE
+            and (not row.get("bench_floor") or float(row.get("rate") or 0) > float(row["bench_floor"])))
 
 
 def flags_today(run):
@@ -291,7 +295,8 @@ def flag_history(rows, by_player):
 
 def disagreements(run, count=6):
     """The backs and receivers playing lately whose rate and level are furthest apart."""
-    return sorted((r for r in run if r["rate"] and r["position"] in SKILL and r.get("active") != "0"),
+    return sorted((r for r in run if r.get("rate") and r.get("level") and r.get("position") in SKILL
+                   and r.get("active") != "0"),
                   key=lambda r: -abs(float(r["rate"]) - float(r["level"])))[:count]
 
 

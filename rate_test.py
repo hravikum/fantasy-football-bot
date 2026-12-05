@@ -56,7 +56,8 @@ def regression(pairs):
     """(intercept, slope) of a least-squares line through [(x, y)]."""
     xs, ys = [x for x, _ in pairs], [y for _, y in pairs]
     mx, my = statistics.fmean(xs), statistics.fmean(ys)
-    slope = sum((x - mx) * (y - my) for x, y in pairs) / sum((x - mx) ** 2 for x in xs)
+    denom = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in pairs) / denom if denom else 0.0
     return my - slope * mx, slope
 
 
@@ -145,19 +146,32 @@ def replay_report(cases):
 
 
 def ranks(numbers):
+    """Average-rank midranks so ties share their mean rank instead of depending on input order."""
     order = sorted(range(len(numbers)), key=numbers.__getitem__)
     found = [0.0] * len(numbers)
-    for rank, index in enumerate(order):
-        found[index] = rank
+    i = 0
+    while i < len(order):
+        j = i + 1
+        while j < len(order) and numbers[order[j]] == numbers[order[i]]:
+            j += 1
+        avg = (i + j - 1) / 2.0
+        for k in range(i, j):
+            found[order[k]] = avg
+        i = j
     return found
 
 
 def rank_correlation(xs, ys):
     """Spearman's: the correlation of the two orders (written out; statistics.correlation needs 3.10)."""
+    if len(xs) < 2:
+        return 0.0
     a, b = ranks(xs), ranks(ys)
     ma, mb = statistics.fmean(a), statistics.fmean(b)
+    denom = (sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b)) ** 0.5
+    if denom == 0:
+        return 0.0
     covariance = sum((x - ma) * (y - mb) for x, y in zip(a, b))
-    return covariance / (sum((x - ma) ** 2 for x in a) * sum((y - mb) ** 2 for y in b)) ** 0.5
+    return covariance / denom
 
 
 def wire_cases(path=JEV_LOG):
@@ -175,14 +189,15 @@ def wire_cases(path=JEV_LOG):
                 continue
             seen.add(key)
             week = int(row["week"])
-            # Only games that kicked off after the run, as the email's scorecard counts them.
-            before = sorted((w, game[1]) for w, game in weeks.items() if w < week)
+            # Only games before this week enter the estimate; only games after the run are scored.
+            past_weeks = {w: game for w, game in weeks.items() if w < week}
+            before = sorted((w, game[1]) for w, game in past_weeks.items())
             ahead = rates.scored_after(weeks, week, row["logged_at"], AHEAD)
             if ahead:
-                active = rates.recently_played(before, weeks, team_weeks.get(int(row["player_id"]), set()), week)
+                active = rates.recently_played(before, past_weeks, team_weeks.get(int(row["player_id"]), set()), week)
                 cases.append({"week": week, "name": row["name"], "position": row["position"], "active": active,
                               "prior": float(row["season_projection"]) / values.GAMES_PER_SEASON,
-                              "games": before, "weeks": weeks, "actual": statistics.fmean(ahead)})
+                              "games": before, "weeks": past_weeks, "actual": statistics.fmean(ahead)})
     return cases
 
 

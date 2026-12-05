@@ -165,6 +165,20 @@ def label(p):
             + ("" if p["injury_status"] in HEALTHY else f", {p['injury_status']}") + ")")
 
 
+def ir_warnings(result, ctx):
+    """Warnings for traded INJURY_RESERVE players projected back before the season ends."""
+    warnings = []
+    for p in result["sent"] + result["received"]:
+        if p["injury_status"] == "INJURY_RESERVE":
+            back = due_back(p, ctx["week"], ctx["return_weeks"])
+            if back <= ctx["last_week"]:
+                warnings.append(
+                    f"Warning: {p['name']} is on IR (assumed back week {back}, default "
+                    f"{WEEKS_OUT['INJURY_RESERVE']} wks) — verify he isn't out for the season."
+                )
+    return warnings
+
+
 def describe(result, ctx):
     week, regular_end, last_week = ctx["week"], ctx["regular_end"], ctx["last_week"]
     partner = ctx["names"].get(result["partner"], f"team {result['partner']}")
@@ -210,6 +224,9 @@ def describe(result, ctx):
     if hurt:
         lines += ["", "Assumed back (defaults by status until the news check is in): " + ", ".join(
             f"{p['name']} ({p['injury_status']}) week {due_back(p, week, ctx['return_weeks'])}" for p in hurt)]
+    warnings = ir_warnings(result, ctx)
+    if warnings:
+        lines += [""] + warnings
     lines += ["", "Read-only: nothing was proposed or sent to ESPN."]
     return "\n".join(lines)
 
@@ -225,12 +242,16 @@ def slack_layout(title, proposal, result, ctx, me, partner):
                      f"{LOOKAHEAD + 1} weeks · {w['regular']:+.1f} to week {ctx['regular_end']} · "
                      f"{w['playoffs']:+.1f} in the playoffs")
     review = f" after the {ctx['review_hours']}-hour review" if ctx["review_hours"] else ""
-    return [slack.header(title), slack.section(esc(offer_line(proposal, me, partner))),
-            slack.fields("*You give*\n" + "\n".join(esc(label(p)) for p in result["sent"]),
-                         "*You get*\n" + "\n".join(esc(label(p)) for p in result["received"])),
-            slack.section("\n".join(lines)),
-            slack.context(f"Accepted now, it would process around {to_eastern(ctx['process_at']):%a %I:%M %p}{review}. "
-                          "Read-only: nothing was proposed or sent to ESPN. The full analysis is in the thread.")]
+    blocks = [slack.header(title), slack.section(esc(offer_line(proposal, me, partner))),
+              slack.fields("*You give*\n" + "\n".join(esc(label(p)) for p in result["sent"]),
+                           "*You get*\n" + "\n".join(esc(label(p)) for p in result["received"])),
+              slack.section("\n".join(lines))]
+    warnings = ir_warnings(result, ctx)
+    if warnings:
+        blocks.append(slack.section("\n".join(f":warning: {esc(w)}" for w in warnings)))
+    blocks.append(slack.context(f"Accepted now, it would process around {to_eastern(ctx['process_at']):%a %I:%M %p}{review}. "
+                                "Read-only: nothing was proposed or sent to ESPN. The full analysis is in the thread."))
+    return blocks
 
 
 def _plain(text):
